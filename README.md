@@ -13,7 +13,7 @@ implemented per language SDK.
 > 1.2.0 and built on that SDK (milestone T1; gate passed 2026-10-27, tested
 > as `c-v1.3.0-rc1` on Linux and Windows). Binaries: the
 > [latest release](https://github.com/KajtomatO/encedo-hem-tool/releases/latest)
-> here; the SDK's own releases carry no hem-tool from its 1.3.0 on.
+> here; the SDK's own releases carry no hem-tool from its 1.2.1 on.
 
 | Implementation | Directory | SDK | Version | Platforms |
 |---|---|---|---|---|

@@ -17,7 +17,8 @@ User decisions of 2026-10-27, after the SDK's 1.2.0 release:
 
 1. **Separate deliverable.** hem-tool is released from this repository, on
    its own version line and tags; the SDK's releases carry no hem-tool
-   binaries from SDK 1.3.0 on.
+   binaries from SDK 1.2.1 on (the SDK's next version — user decision
+   2026-10-28).
 2. **Monorepo for several implementations sharing one requirements set.**
    `requirements/` and `conformance/` are language-neutral; each
    implementation lives under its directory (`c/` now; `js/`, `python/`
@@ -274,4 +275,4 @@ c/                   the C implementation (a self-contained CMake project)
    headers come from the pinned submodule, never copies.
 5. **Two repositories, one behaviour** — until SDK M13 ships, encedo-hem-c-api
    still builds its own 1.2.0 hem-tool; this repository is the only source
-   of hem-tool from 1.3.0 on. The SDK's README points here from 1.3.0.
+   of hem-tool from 1.2.1 on. The SDK's README points here from 1.2.1.

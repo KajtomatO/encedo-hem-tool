@@ -13,7 +13,7 @@ STAMP = (
 TOTALS_NOTE = (
     "Milestone T1 (`c-v1.3.0`) is complete and released (2026-10-28): STEP-T1-010…070 done, the gate "
     "passed 2026-10-27 on `c-v1.3.0-rc1`. No milestone is open; the next work is the SDK's M13 "
-    "(encedo-hem-c-api drops hem-tool) and, here, a pin bump to SDK 1.3.0 once it ships."
+    "(encedo-hem-c-api drops hem-tool) and, here, a pin bump to SDK 1.2.1 (the SDK's next version, user decision 2026-10-28) once it ships."
 )
 
 # Appended to the "implemented without a tagged test" bullet.
