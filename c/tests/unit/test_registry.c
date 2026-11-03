@@ -80,7 +80,11 @@ static void test_registry_complete(void **state)
         assert_true(c->summary[0] != '\0');
         assert_non_null(c->details);
         assert_true(c->details[0] != '\0');
-        assert_in_range(c->auth, HEM_AUTH_NONE, HEM_AUTH_PASSPHRASE_ONLY);
+        /* Explicit membership, not assert_in_range(): that is deprecated in
+         * cmocka 2.0 (-Werror breaks the build) and its replacement
+         * assert_int_in_range() does not exist in cmocka 1.1.x. */
+        assert_true(c->auth == HEM_AUTH_NONE || c->auth == HEM_AUTH_BEARER ||
+                    c->auth == HEM_AUTH_PASSPHRASE_ONLY);
         if (c->option_count > 0) {
             assert_non_null(c->options);
         }
