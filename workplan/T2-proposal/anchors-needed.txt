@@ -1,0 +1,24 @@
+Anchors needed by the T2 proposal (2026-12-05)
+==============================================
+
+Missing anchors: NONE.
+
+Every traces.architecture anchor used by the new draft REQs in requirements/
+(REQ-TOOL-031 ... 067, REQ-PKG-005), by the proposed revised texts in
+workplan/T2-proposal/revised/ and by the proposed step files in
+workplan/T2-proposal/steps/ resolves to a heading of ARCHITECTURE.md as it
+stands in the working tree (checked with the same slug rule trace_gen.py
+uses):
+
+  ARCHITECTURE.md#1-decisions-fixed
+  ARCHITECTURE.md#2-specification-and-conformance
+  ARCHITECTURE.md#3-the-cli
+  ARCHITECTURE.md#4-testing-policy
+  ARCHITECTURE.md#5-implementations
+  ARCHITECTURE.md#7-milestones
+
+Constraint on the docs work: keep these six heading texts unchanged
+("## 1. Decisions (fixed)", "## 2. Specification and conformance",
+"## 3. The CLI", "## 4. Testing policy", "## 5. Implementations",
+"## 7. Milestones"). The T2 entry goes under "## 7. Milestones" as a
+sub-heading; no REQ or step links to a T2-specific anchor.

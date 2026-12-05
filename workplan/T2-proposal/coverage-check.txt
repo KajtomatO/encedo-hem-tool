@@ -1,0 +1,9 @@
+REQs 71 {'draft': 38, 'approved': 33, 'superseded': 0, 'rejected': 0}; implementations ['c']; cells {'c': {'implemented': 3, 'verified': 67, 'in progress': 1}}
+steps 7 (done 7, doing 0, todo 0, cancelled 0)
+broken anchors: none
+orphan tags / unknown REQ ids in steps: none
+open cells (approved REQ, no tag): none
+implemented without a tagged test: ['REQ-PKG-001/c', 'REQ-PKG-003/c', 'REQ-TOOL-002/c']
+needs-reverify cells: none
+done steps with empty commits: none
+steps implementing draft REQs: none

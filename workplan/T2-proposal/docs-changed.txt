@@ -1,0 +1,62 @@
+Docs changed for the T2 proposal (hem-tool 2.0.0 on SDK 2.0.0-rc1), 2026-12-05.
+Uncommitted; nothing committed, pushed or tagged. Originals before this pass:
+the git HEAD versions (conformance/README.md had earlier uncommitted edits).
+
+ARCHITECTURE.md
+  TL;DR: 2.0.0 in preparation note; 1.3.0 for firmware 1.2.2.
+  1: user decisions of 2026-12-05 as items 9-14, the 1.x line note,
+     "Not yet approved" (6.1/6.2 status of the changes).
+  2: conformance list (BYTES values, envelopes).
+  3: rewritten for 2.0 (families, firmware/exit 15, exit 16, removed flags,
+     the prompt, BYTES, secret outputs, envelopes, new commands).
+  4: testing policy (virtual HEM, disposable, physical, CI live job,
+     attended-only list, pacing).
+  5.1: split SDK pin, ehem::test-support, test counts, CI live job,
+     release rules and the rc guard.
+  6: layout.  7: T2 milestone entry (parts A-F, evidence, specification
+     state, defaults awaiting confirmation, out of scope, two-tier gate,
+     decomposition proposed 2026-12-05, awaiting approval).
+  8: risk 4 note, risk 5 retired, risks 6-9 added.
+README.md
+  status (2.0.0-rc1 in preparation; 1.3.0 for 1.2.2), implementations
+  table, description, usage (removed flags, 2.0 examples, exit codes,
+  BYTES prefixes), new section "Testing on the virtual HEM".
+c/README.md
+  rewritten: split pin, build, five test labels, ./dev playground,
+  --playground, --virtual, physical device, package mode by label.
+c/docs/RELEASING.md
+  firmware/1.x note, fetch by label, pin rules, no final on an SDK rc,
+  version rule, pin bump (two values, asan, playground pin, live dispatch),
+  new "Release gate (2.0: two tiers)", rc and final procedure for 2.0.
+KNOWN-ISSUES.md
+  4 new entries: 2.0.0-rc verified on the virtual HEM only; firmware 1.2.2
+  devices / upgrade wipes; removed flags (2.0 breaking changes); virtual
+  HEM artefacts.
+BACKLOG.md
+  item 9 replaced by design/revised/BACKLOG-item-9.md text; item 11 status
+  note (addressed by 2.0, leaves on T2 approval); candidates: fw-upgrade
+  and diag still open, unbound SDK 2.0 functions, 2.0 design follow-ups.
+conformance/README.md
+  exit-codes row range REQ-TOOL-003 ... 066 (47 commands); note that the
+  2.0 rows belong to draft requirements.
+
+Doc-check pass (critic's required edits), 2026-12-05, also uncommitted:
+ARCHITECTURE.md
+  1 "Not yet approved": the revised REQ ids listed (TOOL-003-012, 014-016,
+     018-023, 027, 028, PKG-001/003/004); section edits are 6.1 changes
+     covered by IMPACT-ANALYSIS, not committed before approval.
+  3: the same id list.  4: integration on a physical device on firmware
+     1.3.x.  5.1: "the disruptive label (empty; no directory)"; asset name
+     hem-tool-<tag version>-...  7 T2: id list; rc gate = Linux asset
+     smoke test, Windows by the release job's asserts; live failing on the
+     tag -> delete the pre-release, next rc; final gate = dispatched live
+     run + an rc on the final SDK pin (proposed); the SDK's physical run as
+     context, not a gate rule.
+c/docs/RELEASING.md
+  the same rc / final rules (live on the tag, Linux smoke test, an rc on
+  the final SDK proposed).
+BACKLOG.md
+  item 9: REQ-TOOL-020 / 021 rev 6 "proposed, awaiting approval"; item 11:
+  REQ-TOOL-010 rev 3 the same.
+conformance/README.md
+  one non-ASCII ellipsis replaced by "...".
