@@ -74,13 +74,17 @@ jobs:
         run: |
           pin="$(sed -n -E 's/^set\(HEM_TOOL_SDK_VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\).*/\1/p' c/cmake/sdk-version.cmake)"
           label="$(sed -n -E 's/^set\(HEM_TOOL_SDK_TAG[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)\).*/\1/p' c/cmake/sdk-version.cmake)"
-          # Every tag on the submodule's commit: an rc promoted unchanged
-          # carries the rc and the final tag, `describe` names only one.
-          tags="$(git -C c/sdk tag --points-at HEAD | tr -d '\r' | tr '\n' ' ')"
-          echo "pin=$pin label=$label submodule tags: $tags"
           [ -n "$pin" ] && [ -n "$label" ] || { echo "::error::cannot read HEM_TOOL_SDK_VERSION / HEM_TOOL_SDK_TAG"; exit 1; }
           case "$label" in "$pin"|"$pin"-rc*) ;; *) echo "::error::the label $label is not $pin or $pin-rcN"; exit 1 ;; esac
-          git -C c/sdk tag --points-at HEAD | tr -d '\r' | grep -qx "v$label" || { echo "::error::c/sdk is at [$tags], the pin says v$label"; exit 1; }
+          # The checkout fetches the submodule's commit without its tags:
+          # fetch the pinned tag and compare commits (an rc promoted
+          # unchanged carries the rc and the final tag on one commit).
+          git -C c/sdk fetch --quiet --depth=1 origin "+refs/tags/v$label:refs/tags/v$label" \
+            || { echo "::error::the SDK has no tag v$label"; exit 1; }
+          want="$(git -C c/sdk rev-parse "v$label^{commit}" | tr -d '\r')"
+          have="$(git -C c/sdk rev-parse HEAD | tr -d '\r')"
+          echo "pin=$pin label=$label v$label=$want submodule=$have"
+          [ "$want" = "$have" ] || { echo "::error::c/sdk is at $have, the pin says v$label ($want)"; exit 1; }
           echo "pin=$pin" >> "$GITHUB_OUTPUT"
           echo "label=$label" >> "$GITHUB_OUTPUT"
 
@@ -170,13 +174,17 @@ jobs:
         run: |
           pin="$(sed -n -E 's/^set\(HEM_TOOL_SDK_VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\).*/\1/p' c/cmake/sdk-version.cmake)"
           label="$(sed -n -E 's/^set\(HEM_TOOL_SDK_TAG[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)\).*/\1/p' c/cmake/sdk-version.cmake)"
-          # Every tag on the submodule's commit: an rc promoted unchanged
-          # carries the rc and the final tag, `describe` names only one.
-          tags="$(git -C c/sdk tag --points-at HEAD | tr -d '\r' | tr '\n' ' ')"
-          echo "pin=$pin label=$label submodule tags: $tags"
           [ -n "$pin" ] && [ -n "$label" ] || { echo "::error::cannot read HEM_TOOL_SDK_VERSION / HEM_TOOL_SDK_TAG"; exit 1; }
           case "$label" in "$pin"|"$pin"-rc*) ;; *) echo "::error::the label $label is not $pin or $pin-rcN"; exit 1 ;; esac
-          git -C c/sdk tag --points-at HEAD | tr -d '\r' | grep -qx "v$label" || { echo "::error::c/sdk is at [$tags], the pin says v$label"; exit 1; }
+          # The checkout fetches the submodule's commit without its tags:
+          # fetch the pinned tag and compare commits (an rc promoted
+          # unchanged carries the rc and the final tag on one commit).
+          git -C c/sdk fetch --quiet --depth=1 origin "+refs/tags/v$label:refs/tags/v$label" \
+            || { echo "::error::the SDK has no tag v$label"; exit 1; }
+          want="$(git -C c/sdk rev-parse "v$label^{commit}" | tr -d '\r')"
+          have="$(git -C c/sdk rev-parse HEAD | tr -d '\r')"
+          echo "pin=$pin label=$label v$label=$want submodule=$have"
+          [ "$want" = "$have" ] || { echo "::error::c/sdk is at $have, the pin says v$label ($want)"; exit 1; }
           echo "pin=$pin" >> "$GITHUB_OUTPUT"
           echo "label=$label" >> "$GITHUB_OUTPUT"
 
