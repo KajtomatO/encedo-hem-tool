@@ -1,23 +1,30 @@
 # encedo-hem-tool
 
 `hem-tool` — the command-line client of the [Encedo HEM](https://ence.do)
-network cryptographic device: status and check-in, key management, signing,
-random bytes, logs and self-test, TLS certificate recovery, device
-initialisation and wipe, and pairing of the Encedo Auth phone app. One
-specification ([requirements/](requirements/), [ARCHITECTURE.md](ARCHITECTURE.md) §3),
+network cryptographic device: status and check-in, key management, signing
+and verification, random bytes, ECDH, HMAC, ciphers and key wrap, HPKE and
+X-Wing, key derivation, HOTP/TOTP, attestation, logs and self-test, the
+key-storage reclaim, TLS certificate recovery, device initialisation and
+wipe, and pairing of the Encedo Auth phone app. One specification
+([requirements/](requirements/), [ARCHITECTURE.md](ARCHITECTURE.md) §3),
 implemented per language SDK.
 
-> **Status: hem-tool 1.3.0 (2026-10-28)** — the first release from this
-> repository: the C implementation, moved here from
-> [encedo-hem-c-api](https://github.com/KajtomatO/encedo-hem-c-api) at its
-> 1.2.0 and built on that SDK (milestone T1; gate passed 2026-10-27, tested
-> as `c-v1.3.0-rc1` on Linux and Windows). Binaries: the
+> **Status: hem-tool 2.0.0-rc1 in preparation (2026-12-05)** - the C
+> implementation on SDK [encedo-hem-c-api](https://github.com/KajtomatO/encedo-hem-c-api)
+> **2.0.0-rc1**, for devices on **firmware 1.3.x**, with the device's 2.0
+> features and new commands (milestone T2, awaiting approval; verified on
+> the virtual HEM, not yet released). The final 2.0.0 follows the SDK's
+> final 2.0.0 and an attended run on a physical firmware 1.3.x device.
+>
+> **hem-tool 1.3.0 (2026-10-28) remains the release for devices on
+> firmware 1.2.2** - hem-tool 2.x refuses them (exit 15). Binaries: the
 > [latest release](https://github.com/KajtomatO/encedo-hem-tool/releases/latest)
 > here; the SDK's own releases carry no hem-tool from its 1.2.1 on.
 
-| Implementation | Directory | SDK | Version | Platforms |
-|---|---|---|---|---|
-| C | [`c/`](c/) | [encedo-hem-c-api](https://github.com/KajtomatO/encedo-hem-c-api) 1.2.0 (pinned, `c/cmake/sdk-version.cmake`) | **1.3.0** (`c-v1.3.0`, 2026-10-28) | Linux x86_64, Windows x86_64 |
+| Implementation | Directory | SDK | Version | Device firmware | Platforms |
+|---|---|---|---|---|---|
+| C | [`c/`](c/) | [encedo-hem-c-api](https://github.com/KajtomatO/encedo-hem-c-api) 1.2.0 | **1.3.0** (`c-v1.3.0`, 2026-10-28) - released | 1.2.2 | Linux x86_64, Windows x86_64 |
+| C | [`c/`](c/) | encedo-hem-c-api 2.0.0-rc1 (pinned, `c/cmake/sdk-version.cmake`) | **2.0.0** - in preparation, not tagged | 1.3.x | Linux x86_64, Windows x86_64 |
 
 ## Download
 
@@ -33,11 +40,15 @@ CertUtil -hashfile <file> SHA256            # Windows
 
 ## Usage
 
-Commands are grouped by what they need — none (`status`, `checkin`,
+Commands are grouped by what they need - none (`status`, `checkin`,
 `init-device`, `init-wizard`, `keys types`), any bearer (`keys`, `sign`,
-`random`, `logs`, `selftest`, `reboot`, `ext list/login`), or a passphrase
-only (`ext pair`, `wipe-device`, `recovery`); `hem-tool --help` shows the
-grouped summary, `hem-tool help <command>` the per-command page.
+`verify`, `random`, `ecdh`, `mac`, `cipher`, `hpke`, `xwing`, `kdf`,
+`otp`, `attest`, `logs`, `ext list/login`, `config`, `selftest`,
+`defrag`, `reboot`), or a passphrase only (`ext pair`, `wipe-device`,
+`recovery`); `hem-tool --help` shows the grouped summary, `hem-tool help
+<command>` the per-command page with its exit codes. (The 2.0 commands -
+`verify`, `ecdh`, `mac`, `cipher`, `hpke`, `xwing`, `kdf`, `otp`,
+`attest`, `config`, `defrag`, `keys import` - are not in 1.3.0.)
 
 ```bash
 hem-tool status                     # no --url needed: defaults to https://my.ence.do
@@ -49,17 +60,54 @@ hem-tool --url http://<host> init-wizard   # personalise a wiped device, one que
 hem-tool ext pair                   # pair the Encedo Auth app from a terminal QR
 ```
 
+From 2.0.0 (firmware 1.3.x):
+
+```bash
+hem-tool keys gen SECP256R1 --label doc-signing    # prints the new key's KID
+hem-tool sign KID --in msg.bin --raw > msg.sig     # ECDSA as DER (--p1363: r||s); msg <= 2048 B
+hem-tool verify KID --in msg.bin --sig file:msg.sig   # "signature: valid", or exit 3
+hem-tool keys gen CURVE25519 --label inbox --mode HPKE
+hem-tool hpke seal KID --in note.txt > note.hpke    # a text envelope
+hem-tool hpke open KID --in note.hpke --out note.txt   # a NEW file, mode 0600
+hem-tool cipher encrypt AESKID --alg AES256-GCM --in data.bin > data.env
+hem-tool otp code SEEDKID                          # TOTP on the device clock
+hem-tool defrag check                               # what a storage reclaim would free
+hem-tool config                                     # the configuration and the device policy
+```
+
 Connection comes from `--url`/`EHEM_URL` (default `https://my.ence.do`),
-credentials from `EHEM_PASSPHRASE` or `--mobile` (push confirmation; exit
-13 = no answer, 14 = rejected). `--passphrase PW` is deprecated. Exit codes:
-0 success, 1 failure, 2 usage error, 12 the crypto library could not be
-initialised, and per-command codes listed in each command's help and in
+credentials from `EHEM_PASSPHRASE`, a hidden prompt on the terminal (2.0)
+or `--mobile` (a push to the paired phone; exit 13 = no answer, 14 =
+rejected). **Removed in 2.0.0:** `--passphrase` (use `EHEM_PASSPHRASE`,
+the prompt or `--mobile`), and `init-device --master-words` /
+`--master-secret-hex` (use `EHEM_MASTER_WORDS` / `EHEM_MASTER_SECRET_HEX`
+or `--master-file FILE`) - each is refused with exit 2. Byte-string
+options take a prefix: `hex:`, `b64:`, `file:` or `text:` (e.g. `--sig
+file:msg.sig`, `--info text:v1`). Exit codes: 0 success, 1 failure
+(including a request the device rejected), 2 usage error (nothing sent),
+12 the crypto library could not be initialised, 13/14 `--mobile`; from
+2.0.0, 15 the device firmware is below 1.3.0 and 16 the device's state
+forbids the operation (busy, not initialised, storage full ...); and
+per-command codes listed in each command's help and in
 [conformance/exit-codes.json](conformance/exit-codes.json).
 
 ## Building from source
 
 Each implementation builds on its own: for C see [c/README.md](c/README.md)
 (`git submodule update --init`, then `cd c && ./dev build`).
+
+## Testing on the virtual HEM
+
+hem-tool 2.0 is tested, like the SDK, on the **virtual HEM**
+([hem-playground](https://github.com/encedo/hem-playground), firmware
+`v1.3.1-sim`): `cd c && ./dev playground up` starts a local module the way
+CI does and `./dev test it --playground` / `./dev test disposable
+--playground` run the live suites against it; `./dev test it --virtual`
+runs the non-destructive suite on the hosted development module. In CI the
+`live` job of `c-ci.yml` (on a dispatch and on `c-v*` tags) does the same
+on a fresh module per device policy. Certificate installation, the phone
+app and firmware 1.2.x devices need a physical device (attended; see
+[KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
 
 ## Documentation
 
