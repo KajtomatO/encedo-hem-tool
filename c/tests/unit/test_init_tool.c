@@ -23,8 +23,12 @@
  *           names tls-recover), REQ-TOOL-034 (--policy: the names in the
  *           cfg in bit order, "policy: ..." printed, the raw_ecdh_enabled
  *           warning; none = no member; parse / format round trip);
- *           REQ-TOOL-021 rev 6 (no --disk0-size: 8388608 sent and named
- *           the tool's default; a given size as given), REQ-TOOL-067
+ *           REQ-TOOL-021 rev 7 (no --disk0-size: one status read before
+ *           the check-in and Encedo Manager's default - a quarter of the
+ *           card in whole GiB, hem-tool's fallback 8388608 when the card
+ *           size is unknown or under 2 GiB - sent
+ *           and named in the progress line; the pure rule; a given size as
+ *           given, no status read), REQ-TOOL-067
  *           (init-device asks twice on the terminal hook: a mismatch -> 2
  *           with zero requests, equal answers -> that passphrase's user key;
  *           a usage error asks nothing),
@@ -82,6 +86,15 @@ static const char STATUS_FLS[] =
 static const char STATUS_OK[]    =
     "{\"ctx\":0,\"uptime\":3,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
     "\"https\":false}";
+/* The status read before the init (no --disk0-size): an uninitialised
+ * device without storage entries (an EPA), and a PPA whose card holds
+ * 64 GiB - one entry, the number its LAST sector. */
+static const char STATUS_NOCARD[] =
+    "{\"inited\":false,\"ctx\":0,\"uptime\":40,\"temp\":31,"
+    "\"fls_state\":0,\"cc_mode\":0}";
+static const char STATUS_CARD64[] =
+    "{\"inited\":false,\"ctx\":0,\"uptime\":40,\"temp\":31,"
+    "\"fls_state\":0,\"cc_mode\":0,\"storage\":[\"134217727:-\"]}";
 
 /* REQ-AUTH-012 vector 1 (the Manager-code fixture, test_bip39.c). */
 static const char WORDS[] =
@@ -121,6 +134,14 @@ static void push_checkin(ehem_transport *fake)
     push(fake, 200, CI_CHALLENGE);
     push(fake, 200, CI_VERIFIED);
     push(fake, 200, CI_OK);
+}
+
+/* A run without --disk0-size: the status read of the disk0 default (a
+ * status without storage entries - an EPA: the 4 GiB fallback), then the check-in legs (requests 0..3). */
+static void push_start(ehem_transport *fake)
+{
+    push(fake, 200, STATUS_NOCARD);
+    push_checkin(fake);
 }
 
 static void make_reply(char *out, size_t cap, const char *extra)
@@ -210,23 +231,24 @@ static void test_full_defaults(void **state)
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_checkin(fake);                        /* req 0..2 */
-    push(fake, 200, INIT_CHALLENGE_JSON);      /* req 3 */
-    push(fake, 200, reply);                    /* req 4 */
-    push(fake, 200, STATUS_DONE);              /* req 5: the format check */
+    push_start(fake);                          /* req 0: status, 1..3 */
+    push(fake, 200, INIT_CHALLENGE_JSON);      /* req 4 */
+    push(fake, 200, reply);                    /* req 5 */
+    push(fake, 200, STATUS_DONE);              /* req 6: the format check */
     ehem_ctx *ctx = ctx_with(fake);
     FILE *out = tmpfile();
     hem_init_opts o;
     base_opts(&o, out);
 
     assert_int_equal(hem_init_device_run(ctx, &o), HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 6);
-    assert_string_equal(fake_transport_request(fake, 0)->path, "/api/system/checkin");
-    assert_string_equal(fake_transport_request(fake, 3)->path, "/api/auth/init");
-    assert_string_equal(fake_transport_request(fake, 5)->path, "/api/system/status");
+    assert_int_equal((int)fake_transport_request_count(fake), 7);
+    assert_string_equal(fake_transport_request(fake, 0)->path, "/api/system/status");
+    assert_string_equal(fake_transport_request(fake, 1)->path, "/api/system/checkin");
+    assert_string_equal(fake_transport_request(fake, 4)->path, "/api/auth/init");
+    assert_string_equal(fake_transport_request(fake, 6)->path, "/api/system/status");
 
     ehem_json *claims = NULL;
-    ehem_json *cfg = posted_cfg(fake, 4, &claims);
+    ehem_json *cfg = posted_cfg(fake, 5, &claims);
     assert_non_null(cfg);
     const char *s = NULL; int64_t n64 = 0; bool b = false;
     uint8_t secret[32], priv[32], pub[32];
@@ -252,14 +274,15 @@ static void test_full_defaults(void **state)
     assert_non_null(strstr(text, "reboot_required=yes"));
     assert_non_null(strstr(text, "hem-tool reboot (required)"));
     assert_non_null(strstr(text, "policy: none\n"));
-    /* verifies: REQ-TOOL-021 rev 6 (c) - no --disk0-size: the SDK cannot
-     * omit the value, so the tool's default is sent and named as such. */
-    assert_non_null(strstr(text, "disk0 8388608 sectors (hem-tool's default "
-                                 "- the device needs a value)"));
+    /* verifies: REQ-TOOL-021 rev 7 - no --disk0-size and a status without
+     * storage entries: hem-tool's fallback, 8388608, sent and named. */
+    assert_non_null(strstr(text, "disk0 8388608 sectors (4 GiB, hem-tool's "
+                                 "fallback: card size unknown or under "
+                                 "2 GiB), policy none)"));
     /* verifies: REQ-TOOL-021 rev 5 - the next step names tls-recover */
     assert_non_null(strstr(text, "tls-recover"));
     assert_null(strstr(text, "MASTER MNEMONIC"));            /* given words are never echoed */
-    assert_null(strstr(posted_claims_text(fake, 4), "policy"));
+    assert_null(strstr(posted_claims_text(fake, 5), "policy"));
     free(text);
     fclose(out);
     ehem_ctx_destroy(ctx);
@@ -309,11 +332,14 @@ static void test_flags_and_csr_out(void **state)
     assert_true(ehem_json_get_int64(cfg, "storage_mode", &n64));      assert_true(n64 == 83);
     assert_true(ehem_json_get_int64(cfg, "storage_disk0size", &n64)); assert_true(n64 == 4194304);
     {
-        /* verifies: REQ-TOOL-021 rev 6 (c) - a given size is sent as given,
-         * without the default note. */
+        /* verifies: REQ-TOOL-021 rev 7 - a given size is sent as given,
+         * without the default note and without the status read (request 0
+         * is the check-in). */
         char *t = slurp(out);
         assert_non_null(strstr(t, "disk0 4194304 sectors, policy"));
-        assert_null(strstr(t, "hem-tool's default"));
+        assert_null(strstr(t, "Encedo Manager's default"));
+        assert_string_equal(fake_transport_request(fake, 0)->path,
+                            "/api/system/checkin");
         free(t);
     }
     assert_true(ehem_json_get_string(cfg, "origin", &s));    assert_string_equal(s, "https://app");
@@ -445,7 +471,7 @@ static void test_device_exits(void **state)
     for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
         ehem_transport *fake = fake_transport_new();
         assert_non_null(fake);
-        push_checkin(fake);
+        push_start(fake);
         if (cases[k].get_status == 200) {
             push(fake, 200, INIT_CHALLENGE_JSON);
             push(fake, cases[k].post_status, NULL);
@@ -499,13 +525,13 @@ static const char *init_masterkey(hem_init_opts *o, char **text_out)
 
     make_reply(reply, sizeof reply, "");
     assert_non_null(fake);
-    push_checkin(fake);
+    push_start(fake);
     push(fake, 200, INIT_CHALLENGE_JSON);
     push(fake, 200, reply);
     push(fake, 200, STATUS_DONE);
     ctx = ctx_with(fake);
     assert_int_equal(hem_init_device_run(ctx, o), HEM_INIT_OK);
-    ehem_json *cfg = posted_cfg(fake, 4, &claims);
+    ehem_json *cfg = posted_cfg(fake, 5, &claims);
     assert_true(ehem_json_get_string(cfg, "masterkey", &s));
     snprintf(mk, sizeof mk, "%s", s);
     ehem_json_free(claims);
@@ -621,7 +647,7 @@ static void test_csr_pem_on_stdout(void **state)
     snprintf(extra, sizeof extra, ",\"csr\":\"%s\"", CSR);
     make_reply(reply, sizeof reply, extra);
     ehem_transport *fake = fake_transport_new();
-    push_checkin(fake);
+    push_start(fake);
     push(fake, 200, INIT_CHALLENGE_JSON);
     push(fake, 200, reply);
     push(fake, 200, STATUS_DONE);
@@ -694,14 +720,14 @@ static void test_generate_and_reboot(void **state)
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_checkin(fake);                                  /* 0..2 */
-    push(fake, 200, INIT_CHALLENGE_JSON);                /* 3 */
-    push(fake, 200, reply);                              /* 4 */
-    push(fake, 200, STATUS_FMT);                         /* 5: formatting */
-    push(fake, 200, STATUS_DONE);                        /* 6: done (uptime 101) */
-    push(fake, 200, NULL);                               /* 7: reboot (empty 200) */
-    assert_int_equal(fake_transport_push_response(fake, EHEM_ERR_UNREACHABLE, 0, NULL), 0); /* 8 */
-    push(fake, 200, STATUS_OK);                          /* 9: back */
+    push_start(fake);                                    /* 0, 1..3 */
+    push(fake, 200, INIT_CHALLENGE_JSON);                /* 4 */
+    push(fake, 200, reply);                              /* 5 */
+    push(fake, 200, STATUS_FMT);                         /* 6: formatting */
+    push(fake, 200, STATUS_DONE);                        /* 7: done (uptime 101) */
+    push(fake, 200, NULL);                               /* 8: reboot (empty 200) */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_ERR_UNREACHABLE, 0, NULL), 0); /* 9 */
+    push(fake, 200, STATUS_OK);                          /* 10: back */
     ehem_ctx *ctx = ctx_with(fake);
     FILE *out = tmpfile();
     hem_init_opts o;
@@ -711,9 +737,9 @@ static void test_generate_and_reboot(void **state)
     o.reboot = 1;
 
     assert_int_equal(hem_init_device_run(ctx, &o), HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 10);
-    assert_string_equal(fake_transport_request(fake, 7)->path, "/api/system/reboot");
-    assert_non_null(fake_transport_request_header(fake, 7, "Authorization")); /* the cached bearer */
+    assert_int_equal((int)fake_transport_request_count(fake), 11);
+    assert_string_equal(fake_transport_request(fake, 8)->path, "/api/system/reboot");
+    assert_non_null(fake_transport_request_header(fake, 8, "Authorization")); /* the cached bearer */
 
     char *text = slurp(out);
     const char *banner = strstr(text, "MASTER MNEMONIC");
@@ -745,12 +771,12 @@ static void test_reboot_lower_uptime(void **state)
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_checkin(fake);
+    push_start(fake);
     push(fake, 200, INIT_CHALLENGE_JSON);
     push(fake, 200, reply);
-    push(fake, 200, STATUS_DONE);                        /* 5: uptime 101 */
-    push(fake, 200, NULL);                               /* 6: reboot */
-    push(fake, 200, STATUS_OK);                          /* 7: uptime 3 */
+    push(fake, 200, STATUS_DONE);                        /* 6: uptime 101 */
+    push(fake, 200, NULL);                               /* 7: reboot */
+    push(fake, 200, STATUS_OK);                          /* 8: uptime 3 */
     ehem_ctx *ctx = ctx_with(fake);
     FILE *out = tmpfile();
     hem_init_opts o;
@@ -758,7 +784,7 @@ static void test_reboot_lower_uptime(void **state)
     o.reboot = 1;
 
     assert_int_equal(hem_init_device_run(ctx, &o), HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 8);
+    assert_int_equal((int)fake_transport_request_count(fake), 9);
     char *text = slurp(out);
     assert_non_null(strstr(text, "device back"));
     assert_null(strstr(text, "formats its disks"));
@@ -788,7 +814,7 @@ static const char *init_userkey(hem_init_opts *o, const char *prompt_in,
     uk[0] = '\0';
     make_reply(reply, sizeof reply, "");
     assert_non_null(fake);
-    push_checkin(fake);
+    push_start(fake);
     push(fake, 200, INIT_CHALLENGE_JSON);
     push(fake, 200, reply);
     push(fake, 200, STATUS_DONE);
@@ -805,7 +831,7 @@ static const char *init_userkey(hem_init_opts *o, const char *prompt_in,
     *exit_out = hem_init_device_run(ctx, o);
     *requests_out = fake_transport_request_count(fake);
     if (*exit_out == HEM_INIT_OK) {
-        ehem_json *cfg = posted_cfg(fake, 4, &claims);
+        ehem_json *cfg = posted_cfg(fake, 5, &claims);
         assert_true(ehem_json_get_string(cfg, "userkey", &s));
         snprintf(uk, sizeof uk, "%s", s);
         ehem_json_free(claims);
@@ -906,7 +932,7 @@ static void test_format_timeout(void **state)
         make_reply(reply, sizeof reply, ",\"reboot_required\":true");
         ehem_transport *fake = fake_transport_new();
         assert_non_null(fake);
-        push_checkin(fake);
+        push_start(fake);
         push(fake, 200, INIT_CHALLENGE_JSON);
         push(fake, 200, reply);
         for (int i = 0; i < 4; i++) {
@@ -920,14 +946,149 @@ static void test_format_timeout(void **state)
 
         assert_int_equal(hem_init_device_run(ctx, &o),
                          reboot ? HEM_TOOL_EXIT_STATE : HEM_INIT_OK);
-        assert_int_equal((int)fake_transport_request_count(fake), 9);
-        for (size_t i = 0; i < 9; i++) {
+        assert_int_equal((int)fake_transport_request_count(fake), 10);
+        for (size_t i = 0; i < 10; i++) {
             assert_string_not_equal(fake_transport_request(fake, i)->path,
                                     "/api/system/reboot");
         }
         char *text = slurp(out);
         assert_non_null(strstr(text, reboot ? "did not finish"
                                             : "has not finished yet"));
+        free(text);
+        fclose(out);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* verifies: REQ-TOOL-021 rev 7 - Encedo Manager's disk0 default, the pure
+ * rule (app/views/personalise.js start(), app/session.js at encedo-manager
+ * 05cf964): total = the sum of (last sector + 1) over the status storage
+ * entries, GiB = floor(total / 2097152); GiB >= 2 -> clamp(round(GiB / 4),
+ * 1, GiB - 1) GiB, x.5 rounding up; otherwise 8388608 - no status, no
+ * entries, "0:-", a card under 2 GiB, an entry of another form. */
+static int64_t rule(const char *const *entries, size_t n, hem_disk0_why *why,
+                    int64_t *gib)
+{
+    ehem_status_info st;
+    memset(&st, 0, sizeof st);
+    st.storage = (char **)entries;
+    st.storage_count = n;
+    return hem_init_default_disk0(&st, why, gib);
+}
+
+static void test_disk0_default_rule(void **state)
+{
+    (void)state;
+    static const struct {
+        const char *e[2];
+        size_t      n;
+        int64_t     sectors;
+        int64_t     gib;
+    } cases[] = {
+        { { NULL, NULL },                     0, 8388608, 0 },  /* no storage */
+        { { "0:-", NULL },                    1, 8388608, 0 },  /* not mapped */
+        { { "134217727:rw", NULL },           1, 16 * 2097152LL, 64 },
+        /* encedo-manager dev/serve.mjs: 125829121 + 16777217 sectors */
+        { { "125829120:-", "16777216:-" },    2, 17 * 2097152LL, 68 },
+        { { "6291455:ro", NULL },             1, 1 * 2097152LL, 3 },  /* 0.75 -> 1 */
+        { { "4194303:-", NULL },              1, 1 * 2097152LL, 2 },  /* 0.5 -> 1 = GiB - 1 */
+        { { "10485759:-", NULL },             1, 1 * 2097152LL, 5 },  /* 1.25 -> 1 */
+        { { "12582911:-", NULL },             1, 2 * 2097152LL, 6 },  /* 1.5 -> 2 */
+        { { "14680063:-", NULL },             1, 2 * 2097152LL, 7 },  /* 1.75 -> 2 */
+        { { "4194302:-", NULL },              1, 8388608, 0 },  /* under 2 GiB */
+        { { "2097151:rw", "2097151:rw" },     2, 1 * 2097152LL, 2 },  /* 1 + 1 GiB */
+        { { "134217727:rw", "abc" },          2, 8388608, 0 },  /* garbage */
+        { { ":rw", NULL },                    1, 8388608, 0 },
+        { { "134217727", NULL },              1, 8388608, 0 },  /* no ':' */
+        { { "-134217727:-", NULL },           1, 8388608, 0 },
+        { { "1342177270000000:-", NULL },     1, 8388608, 0 },  /* 16 digits */
+        { { NULL, NULL },                     1, 8388608, 0 },  /* NULL entry */
+    };
+    size_t k;
+    for (k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        hem_disk0_why why = (hem_disk0_why)99;
+        int64_t gib = -1;
+        int64_t got = rule(cases[k].e, cases[k].n, &why, &gib);
+        if (got != cases[k].sectors || gib != cases[k].gib) {
+            fail_msg("case %u: %lld sectors / %lld GiB, want %lld / %lld",
+                     (unsigned)k, (long long)got, (long long)gib,
+                     (long long)cases[k].sectors, (long long)cases[k].gib);
+        }
+        assert_int_equal(why, cases[k].gib > 0 ? HEM_DISK0_QUARTER
+                                               : HEM_DISK0_UNKNOWN);
+        /* never above the card, never below 1 GiB when the card is known */
+        if (cases[k].gib > 0) {
+            assert_true(got <= (cases[k].gib - 1) * HEM_INIT_SECTORS_PER_GIB);
+            assert_true(got >= HEM_INIT_SECTORS_PER_GIB);
+        }
+    }
+    /* The upper clamp for every card from 2 to 4096 GiB (GiB - 1 binds
+     * nowhere above 2, where round(0.5) = 1 = GiB - 1). */
+    for (k = 2; k <= 4096; k++) {
+        char e[32];
+        const char *ep[1] = { e };
+        snprintf(e, sizeof e, "%lld:-", (long long)k * 2097152LL - 1);
+        int64_t got = rule(ep, 1, NULL, NULL);
+        assert_true(got >= HEM_INIT_SECTORS_PER_GIB);
+        assert_true(got <= ((int64_t)k - 1) * HEM_INIT_SECTORS_PER_GIB);
+        assert_true(got == (((int64_t)k + 2) / 4) * HEM_INIT_SECTORS_PER_GIB);
+    }
+    /* No status at all (an unreadable one): the fallback; NULL outputs. */
+    {
+        hem_disk0_why why = HEM_DISK0_QUARTER;
+        int64_t gib = -1;
+        assert_true(hem_init_default_disk0(NULL, &why, &gib) == 8388608);
+        assert_int_equal(why, HEM_DISK0_UNKNOWN);
+        assert_true(gib == 0);
+        assert_true(hem_init_default_disk0(NULL, NULL, NULL) == 8388608);
+    }
+}
+
+/* verifies: REQ-TOOL-021 rev 7 - init-device without --disk0-size reads the
+ * status once, before the check-in: a 64 GiB card -> 16 GiB (33554432
+ * sectors) in the init body and the progress line naming the rule; an
+ * unreadable status -> the fallback 8388608, and the init goes on. */
+static void test_disk0_default_from_status(void **state)
+{
+    (void)state;
+    for (int unreadable = 0; unreadable <= 1; unreadable++) {
+        set_now(EJWT_FX_NOW);
+        char reply[512];
+        make_reply(reply, sizeof reply, "");
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        if (unreadable) {
+            assert_int_equal(fake_transport_push_response(
+                                 fake, EHEM_ERR_UNREACHABLE, 0, NULL), 0);
+        } else {
+            push(fake, 200, STATUS_CARD64);
+        }
+        push_checkin(fake);
+        push(fake, 200, INIT_CHALLENGE_JSON);
+        push(fake, 200, reply);
+        push(fake, 200, STATUS_DONE);
+        ehem_ctx *ctx = ctx_with(fake);
+        FILE *out = tmpfile();
+        hem_init_opts o;
+        base_opts(&o, out);
+
+        assert_int_equal(hem_init_device_run(ctx, &o), HEM_INIT_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 7);
+        assert_string_equal(fake_transport_request(fake, 0)->path,
+                            "/api/system/status");
+        ehem_json *claims = NULL;
+        ehem_json *cfg = posted_cfg(fake, 5, &claims);
+        int64_t n64 = 0;
+        assert_true(ehem_json_get_int64(cfg, "storage_disk0size", &n64));
+        assert_true(n64 == (unreadable ? 8388608 : 33554432));
+        ehem_json_free(claims);
+        char *text = slurp(out);
+        assert_non_null(strstr(text, unreadable
+            ? "disk0 8388608 sectors (4 GiB, hem-tool's fallback: card "
+              "size unknown or under 2 GiB)"
+            : "disk0 33554432 sectors (a quarter of the 64 GiB card, Encedo "
+              "Manager's default), policy none)"));
         free(text);
         fclose(out);
         ehem_ctx_destroy(ctx);
@@ -949,6 +1110,8 @@ int main(void)
         cmocka_unit_test(test_reboot_lower_uptime),
         cmocka_unit_test(test_format_timeout),
         cmocka_unit_test(test_passphrase_prompt_twice),
+        cmocka_unit_test(test_disk0_default_rule),
+        cmocka_unit_test(test_disk0_default_from_status),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

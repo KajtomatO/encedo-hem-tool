@@ -8,21 +8,25 @@
  *           answers; a passphrase mismatch re-prompts; a wrong backup word
  *           shows the words again and re-asks; cancelling — a wrong
  *           hostname at the summary, or the end of input — exits 6 with
- *           zero transport I/O; a typed mnemonic skips generation and an
- *           invalid one re-prompts; after the one display the words appear
- *           in no later output; the passphrase appears in no output; the
- *           device's verdicts map like init-device's [firmware 1.3.x: a 409
- *           with an initialised status → 3]; the post-init disk format
- *           check precedes the reboot question; the reboot question - not
- *           asked while the format still runs, the "reboot (required)" next
- *           step instead, exit 0; rev 7: the firmware check is the one
- *           request before the confirmation - a 1.2.x device ends the
- *           wizard with exit 15 before the first question; the three
- *           policy questions [default no] reach the body like init-device
- *           --policy, the summary names the policy; an answer over the
+ *           no request but the two reads; a typed mnemonic skips
+ *           generation and an invalid one re-prompts; after the one
+ *           display the words appear in no later output; the passphrase
+ *           appears in no output; the device's verdicts map like
+ *           init-device's [firmware 1.3.x: a 409 with an initialised
+ *           status → 3]; the post-init disk format check precedes the
+ *           reboot question; the reboot question - not asked while the
+ *           format still runs, the "reboot (required)" next step instead,
+ *           exit 0; rev 7: the firmware check comes first - a 1.2.x device
+ *           ends the wizard with exit 15 before the first question; the
+ *           three policy questions [default no] reach the body like
+ *           init-device --policy, the summary names the policy; an answer over the
  *           firmware 1.3.x limit is asked again; disk0 in sectors;
  *           rev 8: with EHEM_PASSPHRASE unset the REQ-TOOL-067 terminal
- *           hook is never called)
+ *           hook is never called; rev 9: a status read follows the
+ *           firmware check - the two reads are the only requests before
+ *           the confirmation - and the disk0-size question offers
+ *           init-device's default from it [a quarter of a reported card in
+ *           whole GiB, else 8388608], its explanation naming the rule)
  *
  * ATTENDED-ONLY live verification (REQ-TEST-007): the real wizard run is
  * the M12 gate's (STEP-M12-140).
@@ -67,6 +71,15 @@ static const char VERSION_122[] =
 static const char STATUS_OK[]    =
     "{\"ctx\":0,\"uptime\":3,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
     "\"https\":false}";
+/* The status read for the disk0-size default (REQ-TOOL-028 rev 9): no
+ * storage entries (an EPA: the 4 GiB fallback), and a PPA with a 64 GiB
+ * card (one entry, the number its last sector). */
+static const char STATUS_NOCARD[] =
+    "{\"inited\":false,\"ctx\":0,\"uptime\":40,\"temp\":31,"
+    "\"fls_state\":0,\"cc_mode\":0}";
+static const char STATUS_CARD64[] =
+    "{\"inited\":false,\"ctx\":0,\"uptime\":40,\"temp\":31,"
+    "\"fls_state\":0,\"cc_mode\":0,\"storage\":[\"134217727:-\"]}";
 
 /* A valid 24-word vector (test_bip39.c, the Manager-code fixtures): its words
  * are distinct from every other word the wizard prints, "bless" is unique. */
@@ -150,24 +163,32 @@ static void make_reply(char *out, size_t cap, int reboot_required)
              seg, reboot_required ? "true" : "false");
 }
 
-/* A fake whose first reply is the wizard's firmware check (version 1.3.1,
- * request 0). */
-static ehem_transport *fake_wiz(void)
+/* A fake whose first replies are the wizard's firmware check (version
+ * 1.3.1, request 0) and its status read for the disk0-size default (`status`,
+ * request 1). */
+static ehem_transport *fake_wiz_status(const char *status)
 {
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push(fake, 200, VERSION_131);
+    push(fake, 200, status);
     return fake;
 }
+#define fake_wiz() fake_wiz_status(STATUS_NOCARD)
 
-/* The wizard: version (0), check-in (1..3), GET init (4), POST init (5),
- * the post-init format check (6: status, format "done"). init-device (no
- * firmware check of its own - main.c's): everything one index lower. */
-static ehem_transport *fake_init_ok_v(int reboot_required, int with_version)
+/* The wizard: version (0), status (1), check-in (2..4), GET init (5), POST
+ * init (6), the post-init format check (7: status, format "done").
+ * init-device (no firmware check of its own - main.c's; the status read
+ * only without a disk0 size, `with_status`): one or two indices lower. */
+static ehem_transport *fake_init_ok_v(int reboot_required, int with_version,
+                                      int with_status)
 {
     char reply[512];
     ehem_transport *fake = with_version ? fake_wiz() : fake_transport_new();
     assert_non_null(fake);
+    if (!with_version && with_status) {
+        push(fake, 200, STATUS_NOCARD);
+    }
     make_reply(reply, sizeof reply, reboot_required);
     push(fake, 200, CI_CHALLENGE);
     push(fake, 200, CI_VERIFIED);
@@ -177,14 +198,25 @@ static ehem_transport *fake_init_ok_v(int reboot_required, int with_version)
     push(fake, 200, STATUS_DONE);
     return fake;
 }
-#define fake_init_ok(r) fake_init_ok_v((r), 1)
+#define fake_init_ok(r) fake_init_ok_v((r), 1, 1)
 
-/* The requests a cancelled wizard made: the firmware check only. */
+/* The requests of a wizard that ended at the firmware check. */
 static void assert_only_version(ehem_transport *fake)
 {
     assert_int_equal((int)fake_transport_request_count(fake), 1);
     assert_string_equal(fake_transport_request(fake, 0)->path,
                         "/api/system/version");
+}
+
+/* The requests a cancelled wizard made: the firmware check and the status
+ * read for the disk0-size default, both reads (REQ-TOOL-028 rev 9). */
+static void assert_only_reads(ehem_transport *fake)
+{
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/system/version");
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/system/status");
 }
 
 static ehem_ctx *ctx_with(ehem_transport *fake)
@@ -211,14 +243,14 @@ static char *posted_body_at(ehem_transport *fake, size_t idx)
     copy[post->body_len] = '\0';
     return copy;
 }
-#define posted_body(f) posted_body_at((f), 5)     /* the wizard's */
+#define posted_body(f) posted_body_at((f), 6)     /* the wizard's */
 
 /* init-device's body for the equivalent flags (`tweak` sets the non-default
  * ones). */
 static char *init_device_body(const char *words, void (*tweak)(hem_init_opts *))
 {
-    ehem_transport *fake = fake_init_ok_v(0, 0);
-    ehem_ctx *ctx = ctx_with(fake);
+    ehem_transport *fake;
+    ehem_ctx *ctx;
     FILE *out = tmpfile();
     hem_init_opts o;
     char *body;
@@ -235,8 +267,10 @@ static char *init_device_body(const char *words, void (*tweak)(hem_init_opts *))
     if (tweak != NULL) {
         tweak(&o);
     }
+    fake = fake_init_ok_v(0, 0, o.disk0_size == 0);
+    ctx = ctx_with(fake);
     assert_int_equal(hem_init_device_run(ctx, &o), HEM_INIT_OK);
-    body = posted_body_at(fake, 4);
+    body = posted_body_at(fake, o.disk0_size == 0 ? 5 : 4);
     fclose(out);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -321,12 +355,20 @@ static void test_defaults_match_init_device(void **state)
     fclose(tout);
 
     assert_int_equal(r.rc, HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 7);
+    assert_int_equal((int)fake_transport_request_count(fake), 8);
     assert_string_equal(fake_transport_request(fake, 0)->path,
                         "/api/system/version");
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/system/status");
     got = posted_body(fake);
     assert_string_equal(got, want);                       /* byte-identical */
     assert_non_null(strstr(r.out, "  policy           none\n"));
+    /* verifies: REQ-TOOL-028 rev 9 - a status without a card size: the
+     * question offers init-device's fallback (hem-tool's) and says why. */
+    assert_non_null(strstr(r.out, "  disk0-size [8388608]: "));
+    assert_non_null(strstr(r.out, "The default is hem-tool's\n  fallback, "
+                                  "4 GiB: the status gives no card size of "
+                                  "2 GiB or more"));
     assert_non_null(strstr(r.out, "  disk0-size       8388608 sectors\n"));
     assert_non_null(strstr(r.out, "  raw_ecdh_enabled [y/N]: "));
     assert_non_null(strstr(r.out, "tls-recover"));
@@ -392,7 +434,7 @@ static void test_generated_words_backup(void **state)
 }
 
 /* A passphrase mismatch (and an empty one) re-prompts; cancelling at the
- * summary then exits 6 with zero transport I/O. */
+ * summary then exits 6 with only the two reads. */
 static void test_passphrase_mismatch_then_cancel(void **state)
 {
     (void)state;
@@ -407,7 +449,7 @@ static void test_passphrase_mismatch_then_cancel(void **state)
                    "not.the.host\n", NULL);
     assert_int_equal(r.rc, HEM_WIZARD_CANCELLED);
     assert_int_equal(HEM_WIZARD_CANCELLED, 6);
-    assert_only_version(fake);
+    assert_only_reads(fake);
     assert_int_equal(count(r.out, "cannot be empty"), 1);
     assert_int_equal(count(r.out, "differ"), 1);
     assert_non_null(strstr(r.out, "Summary"));
@@ -420,7 +462,7 @@ static void test_passphrase_mismatch_then_cancel(void **state)
 
 /* REQ-TOOL-028 rev 3: user and email have no default — an empty answer
  * re-asks; hostname offers my.ence.do and Enter takes it (the summary shows
- * it). Cancelled at the typed confirmation: exit 6, zero transport I/O. */
+ * it). Cancelled at the typed confirmation: exit 6, only the two reads. */
 static void test_required_fields_reprompt(void **state)
 {
     (void)state;
@@ -434,7 +476,7 @@ static void test_required_fields_reprompt(void **state)
                    POLICY_DEFAULTS
                    PASSPHRASE_TWICE TYPED_LETTER "x\n", NULL);
     assert_int_equal(r.rc, HEM_WIZARD_CANCELLED);
-    assert_only_version(fake);
+    assert_only_reads(fake);
     assert_int_equal(count(r.out, "user is required"), 1);
     assert_int_equal(count(r.out, "email is required"), 1);
     assert_null(strstr(r.out, "hostname is required"));
@@ -446,7 +488,7 @@ static void test_required_fields_reprompt(void **state)
     fake_transport_free(fake);
 }
 
-/* The end of input at any prompt cancels: exit 6, zero transport I/O. */
+/* The end of input at any prompt cancels: exit 6, only the two reads. */
 static void test_end_of_input_cancels(void **state)
 {
     (void)state;
@@ -465,7 +507,7 @@ static void test_end_of_input_cancels(void **state)
         assert_non_null(fake);
         r = run_wizard(fake, scripts[k], LETTER);
         assert_int_equal(r.rc, HEM_WIZARD_CANCELLED);
-        assert_only_version(fake);
+        assert_only_reads(fake);
         run_free(&r);
         fake_transport_free(fake);
     }
@@ -490,7 +532,7 @@ static void test_invalid_mnemonic_reprompts(void **state)
     assert_null(strstr(r.out, "zebra"));
     assert_null(strstr(r.err, "zebra"));
     assert_null(strstr(r.out, "abandon"));
-    assert_only_version(fake);
+    assert_only_reads(fake);
     run_free(&r);
     fake_transport_free(fake);
 }
@@ -584,15 +626,15 @@ static void test_verdicts_and_reboot_question(void **state)
 
     /* reboot_required + "y" → reboot, seen down, back. */
     fake = fake_init_ok(1);
-    push(fake, 200, NULL);                                   /* 6: reboot */
+    push(fake, 200, NULL);                                   /* 8: reboot */
     assert_int_equal(fake_transport_push_response(fake, EHEM_ERR_UNREACHABLE, 0, NULL), 0);
-    push(fake, 200, STATUS_OK);                              /* 8: back */
+    push(fake, 200, STATUS_OK);                              /* 10: back */
     r = run_wizard(fake, SETTINGS_DEFAULTS PASSPHRASE_TWICE TYPED_LETTER CONFIRM "y\n",
                    NULL);
     assert_int_equal(r.rc, HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 10);
-    assert_string_equal(fake_transport_request(fake, 6)->path, "/api/system/status");
-    assert_string_equal(fake_transport_request(fake, 7)->path, "/api/system/reboot");
+    assert_int_equal((int)fake_transport_request_count(fake), 11);
+    assert_string_equal(fake_transport_request(fake, 7)->path, "/api/system/status");
+    assert_string_equal(fake_transport_request(fake, 8)->path, "/api/system/reboot");
     assert_non_null(strstr(r.out, "reboot now and wait"));
     assert_non_null(strstr(r.out, "device back"));
     run_free(&r);
@@ -623,7 +665,7 @@ static void test_verdicts_and_reboot_question(void **state)
     r = run_wizard(fake, SETTINGS_DEFAULTS PASSPHRASE_TWICE TYPED_LETTER CONFIRM "y\n",
                    NULL);
     assert_int_equal(r.rc, HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 10);
+    assert_int_equal((int)fake_transport_request_count(fake), 11);
     {
         size_t i;
         for (i = 0; i < fake_transport_request_count(fake); i++) {
@@ -643,7 +685,7 @@ static void test_verdicts_and_reboot_question(void **state)
     r = run_wizard(fake, SETTINGS_DEFAULTS PASSPHRASE_TWICE TYPED_LETTER CONFIRM "n\n",
                    NULL);
     assert_int_equal(r.rc, HEM_INIT_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 7);
+    assert_int_equal((int)fake_transport_request_count(fake), 8);
     assert_non_null(strstr(r.out, "hem-tool reboot (required)"));
     run_free(&r);
     fake_transport_free(fake);
@@ -683,10 +725,33 @@ static void test_limits_reasked(void **state)
                    "\n\n\n\n\n\n\n\n\n\n\n" POLICY_DEFAULTS
                    PASSPHRASE_TWICE TYPED_LETTER "x\n", NULL);
     assert_int_equal(r.rc, HEM_WIZARD_CANCELLED);
-    assert_only_version(fake);
+    assert_only_reads(fake);
     assert_non_null(strstr(r.out, "too long (at most 63 bytes)"));
     assert_non_null(strstr(r.out, "too long (at most 55 bytes)"));
     assert_non_null(strstr(r.out, "hostname         my.ence.do"));
+    run_free(&r);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-TOOL-028 rev 9 - the disk0-size question offers
+ * init-device's default from the status read (a 64 GiB card -> a quarter,
+ * 16 GiB = 33554432 sectors), its explanation names the rule, Enter takes
+ * it into the summary; cancelled at the confirmation: only the two reads. */
+static void test_disk0_default_from_card(void **state)
+{
+    (void)state;
+    ehem_transport *fake = fake_wiz_status(STATUS_CARD64);
+    run_result r;
+
+    r = run_wizard(fake, SETTINGS_DEFAULTS PASSPHRASE_TWICE TYPED_LETTER "x\n",
+                   NULL);
+    assert_int_equal(r.rc, HEM_WIZARD_CANCELLED);
+    assert_only_reads(fake);
+    assert_non_null(strstr(r.out, "  disk0-size [33554432]: "));
+    assert_non_null(strstr(r.out, "The default is Encedo\n  Manager's: a "
+                                  "quarter of the card in whole GiB (the "
+                                  "status reports 64 GiB)"));
+    assert_non_null(strstr(r.out, "  disk0-size       33554432 sectors\n"));
     run_free(&r);
     fake_transport_free(fake);
 }
@@ -695,6 +760,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_defaults_match_init_device, setup_clock),
+        cmocka_unit_test_setup(test_disk0_default_from_card, setup_clock),
         cmocka_unit_test_setup(test_firmware_check_first, setup_clock),
         cmocka_unit_test_setup(test_limits_reasked, setup_clock),
         cmocka_unit_test_setup(test_generated_words_backup, setup_clock),

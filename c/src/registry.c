@@ -380,8 +380,10 @@ static const hem_cmd_option OPT_INIT[] = {
                           "raw shared secret (weaker key isolation)" },
     { "--storage-mode N", "cfg.storage_mode: 80 81 83 160 161 163 (default 81)" },
     { "--disk0-size N",   "cfg.storage_disk0size in 512-byte SECTORS "
-                          "(default 8388608 = 4 GiB, hem-tool's value: the "
-                          "device needs one, the SDK has no default)" },
+                          "(default: Encedo Manager's - a quarter of the card "
+                          "the status reports, in whole GiB; else hem-tool's "
+                          "fallback 8388608 = 4 GiB: card size unknown or "
+                          "under 2 GiB)" },
     { "--origin O",       "cfg.origin, CORS (default *)" },
     { "--dnsd",           "cfg.dnsd true (default false)" },
     { "--no-trusted-ts",  "cfg.trusted_ts false (default true)" },
@@ -580,12 +582,13 @@ static const hem_command COMMANDS[] = {
       "a key search, raw_ecdh_enabled makes EVERY ECDH key return its raw\n"
       "shared secret (without it only keys of mode ECDH_RAW do) - weaker key\n"
       "isolation. cfg defaults are the Manager's (ip 192.168.7.1/24,\n"
-      "storage-mode 81, trust flags on, dnsd off, origin *). disk0-size\n"
-      "defaults to 8388608 sectors (4 GiB), hem-tool's value: the device\n"
-      "needs one and neither it nor the SDK has a default. Waits for the\n"
-      "post-init disk format; with --reboot a format that never ends withholds\n"
-      "the reboot (exit 16). Next: restore HTTPS with tls-recover. The CSR of\n"
-      "--gen-csr is written as PEM.",
+      "storage-mode 81, trust flags on, dnsd off, origin *), disk0-size too:\n"
+      "a quarter of the card a status read reports, in whole GiB (2097152\n"
+      "sectors each); with the card size unknown or under 2 GiB, hem-tool's\n"
+      "fallback 8388608 sectors (4 GiB). Waits for the post-init disk format;\n"
+      "with --reboot a format that never ends withholds the reboot (exit 16).\n"
+      "Next: restore HTTPS with tls-recover. The CSR of --gen-csr is written\n"
+      "as PEM.",
       HEM_AUTH_NONE, N(OPT_INIT), HEM_SECTION_MAIN, NULL, N(EX_INIT) },
 
     { NULL, "init-wizard", "init-wizard",
@@ -597,7 +600,8 @@ static const hem_command COMMANDS[] = {
       "existing mnemonic typed in), a summary you confirm by typing the\n"
       "hostname - then exactly what init-device does, asking before the\n"
       "reboot, the device policy asked as three yes/no questions. Only the\n"
-      "firmware check reaches the device before that confirmation; only\n"
+      "firmware check and a status read (the card size behind init-device's\n"
+      "disk0-size default) reach the device before that confirmation; only\n"
       "--url / EHEM_URL comes from outside (init-device's flags are refused,\n"
       "EHEM_PASSPHRASE / EHEM_MASTER_WORDS / EHEM_MASTER_SECRET_HEX\n"
       "ignored).",

@@ -38,7 +38,10 @@
  *           at most 45 lines),
  *           REQ-TOOL-020 rev 6 / REQ-TOOL-021 rev 6 / REQ-TOOL-039 rev 2
  *           (--passphrase, --master-words, --master-secret-hex: no row, no
- *           option of any command; the init page's disk0 default reason),
+ *           option of any command),
+ *           REQ-TOOL-021 rev 7 / REQ-TOOL-028 rev 9 (the init-device page
+ *           and --disk0-size row state Encedo Manager's disk0 default; the
+ *           init-wizard page names the status read before the confirmation),
  *           REQ-TOOL-020 rev 6 (the compaction rules: sign|verify share one
  *           line, --cacert FILE | --insecure and --mobile [--timeout SEC]
  *           fold, one closing line; every shared option still on the page),
@@ -995,18 +998,29 @@ static void test_per_command_help(void **state)
     s = render_cmd("init-device", NULL, 0);
     assert_non_null(strstr(s, "--policy LIST"));
     assert_non_null(strstr(s, "--master-file FILE"));
-    /* verifies: REQ-TOOL-021 rev 6 - neither removed flag is listed; the
-     * disk0 default is hem-tool's value (the device needs one, the SDK has
-     * none) and the page says why. */
+    /* verifies: REQ-TOOL-021 rev 6 - neither removed flag is listed.
+     * verifies: REQ-TOOL-021 rev 7 - the disk0 default is Encedo Manager's
+     * (a quarter of the card, whole GiB; hem-tool's fallback 8388608
+     * when the size is unknown or under 2 GiB), on the option row and the
+     * page. */
     assert_null(strstr(s, "--master-words"));
     assert_null(strstr(s, "--master-secret-hex"));
     assert_null(strstr(s, "DEPRECATED"));
     assert_non_null(strstr(s, "asked twice, hidden"));
     assert_non_null(strstr(s, "512-byte SECTORS"));
-    assert_non_null(strstr(s, "(default 8388608 = 4 GiB, hem-tool's value: "
-                              "the device needs one, the SDK has no default)"));
-    assert_non_null(strstr(s, "neither it nor the SDK has a default"));
+    assert_non_null(strstr(s, "(default: Encedo Manager's - a quarter of "
+                              "the card the status reports, in whole GiB; "
+                              "else hem-tool's fallback 8388608 = 4 GiB: "
+                              "card size unknown or under 2 GiB)"));
+    assert_non_null(strstr(s, "a quarter of the card a status read reports"));
+    assert_non_null(strstr(s, "with the card size unknown or under 2 GiB, "
+                              "hem-tool's\nfallback 8388608 sectors "
+                              "(4 GiB)"));
+    assert_null(strstr(s, "hem-tool's value"));
     assert_non_null(strstr(s, "tls-recover"));
+    free(s);
+    s = render_cmd("init-wizard", NULL, 0);
+    assert_non_null(strstr(s, "firmware check and a status read"));
     free(s);
     s = render_cmd("wipe-device", NULL, 0);
     assert_non_null(strstr(s, "--factory"));

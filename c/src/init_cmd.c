@@ -170,6 +170,79 @@ const char *hem_policy_format(unsigned bits, char *buf, size_t cap)
     return buf;
 }
 
+/* One status storage entry "<digits>:<state>": the disk's last sector + 1
+ * into *sectors. False for any other form (no digits, no ':', more than 15
+ * digits - far beyond any card, and no overflow below). */
+static bool disk_sectors(const char *e, int64_t *sectors)
+{
+    int64_t last = 0;
+    size_t n = 0;
+
+    if (e == NULL) {
+        return false;
+    }
+    while (e[n] >= '0' && e[n] <= '9') {
+        if (n == 15) {
+            return false;
+        }
+        last = last * 10 + (e[n] - '0');
+        n++;
+    }
+    if (n == 0 || e[n] != ':') {
+        return false;
+    }
+    *sectors = last + 1;
+    return true;
+}
+
+/* implements: REQ-TOOL-021 rev 7 / REQ-TOOL-028 rev 9 - Encedo Manager's
+ * disk0 default (app/views/personalise.js start(): disk0Gb =
+ * max(1, min(totalGb - 1, round(totalGb / 4) || 1)); app/session.js
+ * sectorsToGb = floor(sectors / 2097152), gbToSectors = gb * 2097152).
+ * Unlike the Manager's form, which offers 1 GiB when the card size is
+ * unknown or under 2 GiB, hem-tool sends its own 4 GiB fallback there (see
+ * init_cmd.h). */
+int64_t hem_init_default_disk0(const ehem_status_info *st, hem_disk0_why *why,
+                               int64_t *card_gib)
+{
+    int64_t total = 0, gib = 0, q;
+    bool usable = st != NULL && st->storage_count > 0;
+    size_t i;
+
+    for (i = 0; usable && i < st->storage_count; i++) {
+        int64_t n = 0;
+        usable = disk_sectors(st->storage[i], &n) &&
+                 total <= INT64_MAX / 4 - n;
+        total += usable ? n : 0;
+    }
+    if (usable) {
+        gib = total / HEM_INIT_SECTORS_PER_GIB;
+    }
+    if (gib < 2) {
+        if (why != NULL) {
+            *why = HEM_DISK0_UNKNOWN;
+        }
+        if (card_gib != NULL) {
+            *card_gib = 0;
+        }
+        return HEM_INIT_DEFAULT_DISK0_SIZE;
+    }
+    q = (gib + 2) / 4;            /* Math.round(gib / 4), x.5 up */
+    if (q < 1) {
+        q = 1;
+    }
+    if (q > gib - 1) {
+        q = gib - 1;
+    }
+    if (why != NULL) {
+        *why = HEM_DISK0_QUARTER;
+    }
+    if (card_gib != NULL) {
+        *card_gib = gib;
+    }
+    return q * HEM_INIT_SECTORS_PER_GIB;
+}
+
 bool hem_init_storage_mode_ok(long long mode)
 {
     return mode == 80 || mode == 81 || mode == 83 || mode == 160 ||
@@ -263,6 +336,8 @@ int hem_init_device_run(ehem_ctx *ctx, const hem_init_opts *o)
     char *generated = NULL;
     char filebuf[1024];
     char polbuf[64];
+    char d0note[96];
+    int64_t disk0 = 0;
     unsigned policy = 0;
     ehem_init_params p;
     ehem_init_info *info = NULL;
@@ -407,8 +482,32 @@ int hem_init_device_run(ehem_ctx *ctx, const hem_init_opts *o)
         }
     }
 
-    /* 3. The init endpoints demand a set RTC: check in first (best effort —
-     *    a 403 from the init itself is the authoritative verdict). */
+    /* 3. implements: REQ-TOOL-021 rev 7 - without --disk0-size, Encedo
+     *    Manager's default from one status read (the card size; an
+     *    unreadable status counts as an unknown size). The SDK cannot leave
+     *    the value out (ehem_init_params.storage_disk0size REQUIRED > 0). */
+    if (o->disk0_size != 0) {
+        disk0 = o->disk0_size;
+        d0note[0] = '\0';
+    } else {
+        ehem_status_info *st = NULL;
+        hem_disk0_why why;
+        int64_t gib = 0;
+        (void)ehem_system_status(ctx, &st);   /* failed: st stays NULL */
+        disk0 = hem_init_default_disk0(st, &why, &gib);
+        ehem_system_status_free(st);
+        if (why == HEM_DISK0_QUARTER) {
+            snprintf(d0note, sizeof d0note, " (a quarter of the %lld GiB "
+                     "card, Encedo Manager's default)", (long long)gib);
+        } else {
+            snprintf(d0note, sizeof d0note, " (4 GiB, hem-tool's fallback: "
+                     "card size unknown or under 2 GiB)");
+        }
+    }
+
+    /*    Then the check-in: the init endpoints demand a set RTC (best
+     *    effort - a 403 from the init itself is the authoritative
+     *    verdict). */
     {
         ehem_checkin_info *ci = NULL;
         fprintf(out, "check-in: setting the device clock...\n");
@@ -429,7 +528,7 @@ int hem_init_device_run(ehem_ctx *ctx, const hem_init_opts *o)
     p.hostname           = o->hostname;
     p.ip                 = (o->ip != NULL && o->ip[0] != '\0') ? o->ip : HEM_INIT_DEFAULT_IP;
     p.storage_mode       = o->storage_mode != 0 ? o->storage_mode : HEM_INIT_DEFAULT_STORAGE_MODE;
-    p.storage_disk0size  = o->disk0_size != 0 ? o->disk0_size : HEM_INIT_DEFAULT_DISK0_SIZE;
+    p.storage_disk0size  = disk0;
     p.origin             = o->origin;              /* NULL → "*" in the SDK */
     p.dnsd               = o->dnsd;
     p.no_trusted_ts      = o->no_trusted_ts;
@@ -439,17 +538,14 @@ int hem_init_device_run(ehem_ctx *ctx, const hem_init_opts *o)
     p.ctx_id             = o->ctx_id;
     p.policy             = policy;
 
-    /* implements: REQ-TOOL-021 rev 6 (c) - the SDK cannot leave the disk0
-     * size out (ehem_init_params.storage_disk0size REQUIRED > 0; a PPA
-     * requires cfg.storage_disk0size), so a run without --disk0-size sends
-     * the tool's default and says so. */
+    /* implements: REQ-TOOL-021 rev 7 - a run without --disk0-size says
+     * where its value came from (a quarter of the card, or hem-tool's
+     * fallback);
+     * a given size is printed plain. */
     fprintf(out, "initialising %s (user '%s', ip %s, storage_mode %d, "
                  "disk0 %lld sectors%s, policy %s)...\n",
             o->hostname, o->user, p.ip, p.storage_mode,
-            (long long)p.storage_disk0size,
-            (o->disk0_set || o->disk0_size != 0)
-                ? "" : " (hem-tool's default - the device needs a value)",
-            polbuf);
+            (long long)p.storage_disk0size, d0note, polbuf);
     rc = ehem_device_init(ctx, &p, &info);
     hem_tool_wipe(secret, sizeof secret);
     if (rc != EHEM_OK) {

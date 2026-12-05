@@ -56,6 +56,8 @@ typedef struct {
     char      origin[256];
     long long storage_mode;
     long long disk0;
+    long long disk0_def;          /* Encedo Manager's default (REQ-TOOL-021) */
+    long long card_gib;           /* the card the status reported, 0 = unknown */
     long long ctx_id;
     int       dnsd;
     int       trusted_ts;
@@ -445,12 +447,30 @@ static int ask_settings(wiz *w, answers *a)
             return 1;
         }
     }
-    if (ask_number(w, "disk0-size", "the regular disk in 512-byte SECTORS; "
-                   "the rest of the storage is the encrypted disk\n  (above "
-                   "the card's size the device takes the card size minus "
-                   "65536 sectors)", HEM_INIT_DEFAULT_DISK0_SIZE,
-                   1, INT64_MAX, 0, &a->disk0) ||
-        ask_text(w, "origin", "the origin browsers may call the device API "
+    /* implements: REQ-TOOL-028 rev 9 - the default is init-device's,
+     * Encedo Manager's rule (hem_init_default_disk0), and the explanation
+     * names it. */
+    {
+        char explain[512], basis[160];
+        if (a->card_gib > 0) {
+            snprintf(basis, sizeof basis, "Encedo\n  Manager's: a quarter of "
+                     "the card in whole GiB (the status reports %lld GiB)",
+                     a->card_gib);
+        } else {
+            snprintf(basis, sizeof basis, "hem-tool's\n  fallback, 4 GiB: the "
+                     "status gives no card size of 2 GiB or more");
+        }
+        snprintf(explain, sizeof explain, "how the card is shared: the "
+                 "regular disk in 512-byte SECTORS\n  (2097152 = 1 GiB), the "
+                 "rest is the encrypted disk. The default is %s\n  (above "
+                 "the card's size the device takes the card size minus 65536 "
+                 "sectors)", basis);
+        if (ask_number(w, "disk0-size", explain, a->disk0_def,
+                       1, INT64_MAX, 0, &a->disk0)) {
+            return 1;
+        }
+    }
+    if (ask_text(w, "origin", "the origin browsers may call the device API "
                  "from (CORS)", "*", HEM_INIT_ORIGIN_MAX,
                  a->origin, sizeof a->origin) ||
         ask_bool(w, "dnsd", "the device's DNS service (Encedo Manager always "
@@ -610,12 +630,23 @@ int hem_init_wizard_run(ehem_ctx *ctx, const hem_wizard_opts *o)
     hem_prompt_init(&w.pr, o->in, out, err);
     w.out = out;
 
-    /* 0. The firmware check (REQ-TOOL-031): the one request before the typed
-     * confirmation - a device below 1.3.0 ends the wizard before the first
-     * question; a device that does not answer lets it go on. */
+    /* 0. The firmware check (REQ-TOOL-031): a device below 1.3.0 ends the
+     * wizard before the first question; a device that does not answer lets
+     * it go on. */
     ret = hem_tool_check_firmware(ctx, err);
     if (ret != 0) {
         return ret;
+    }
+    /* implements: REQ-TOOL-028 rev 9 - the one other request before the
+     * typed confirmation: a status read for the disk0-size default (the
+     * card size; unreadable = unknown, the 4 GiB fallback). */
+    {
+        ehem_status_info *st = NULL;
+        int64_t gib = 0;
+        (void)ehem_system_status(ctx, &st);   /* failed: st stays NULL */
+        a.disk0_def = (long long)hem_init_default_disk0(st, NULL, &gib);
+        a.card_gib = (long long)gib;
+        ehem_system_status_free(st);
     }
 
     /* 1. What this does. */
