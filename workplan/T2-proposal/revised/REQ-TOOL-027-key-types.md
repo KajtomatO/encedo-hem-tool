@@ -3,7 +3,7 @@ id: REQ-TOOL-027
 title: hem-tool key-type documentation - keys gen -h lists every creatable type, keys types explains each, from one table checked against the classifier
 status: draft
 priority: should
-revision: 4   # 2026-12-05: hem-tool 2.0 (SDK 2.0.0-rc1, firmware 1.3.x) - 24 creatable types (SHA1, the OTP seed, in a new group), exact raw signature sizes (the classifier's sig_len; DER sizes gone), the modes each type takes (ECDH_RAW, HPKE), the NIST default re-founded ("no usage flag"), the command hints of 2.0 (hpke, xwing, kdf, otp; "random --kid" gone). Meaning change -> draft, section 6.2 impact to run before approval. Rev 3 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0. Rev 2 = 2026-10-13 (STEP-M12-040): criteria recorded
+revision: 4   # 2026-12-05: hem-tool 2.0 (SDK 2.0.0-rc1, firmware 1.3.x) - 24 creatable types (SHA1, the OTP seed, in a new group), exact raw signature sizes (the classifier's sig_len; DER sizes gone), the modes each type takes (ECDH_RAW, HPKE), the NIST default re-founded ("no usage flag"), the command hints of 2.0 (verify, ecdh, cipher, mac, hpke, xwing, kdf, otp; "random --kid" gone). Meaning change -> draft, section 6.2 impact to run before approval. Rev 3 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0. Rev 2 = 2026-10-13 (STEP-M12-040): criteria recorded
 source: user request 2026-10-10 ("key types in hem-tool"); user decision 2026-12-05 (scope "Everything bound": the SHA1 type and the new modes); encedo-hem-c-api 2.0.0-rc1 include/ehem/keymgmt.h ehem_key_create_params (the 24 type names, the six modes and their effect per type), ehem_key_type_info (family, modes, roles, pubkey_len, sig_len - "EXACT byte length of a signature ... raw r || s ... 64 / 96 / 132 / 64, ED25519 64, ED448 114, MLDSA 2420 / 3309 / 4627"; "the 1.x members sig_der and sig_max_len ... are gone"), EHEM_KEY_FAMILY_HMAC_SHA1, docs/API-GUIDE.md "Migrating from 1.x"; SDK REQ-TEST-004 (the creatable-type matrix); REQ-TOOL-009 rev 4; moved from encedo-hem-c-api (requirements/REQ-TOOL-027-key-types.md at v1.2.0) by user decision 2026-10-27
 depends_on: ["REQ-TOOL-009", "REQ-KEY-006", "REQ-TOOL-020"]
 supersedes: null
@@ -35,7 +35,8 @@ the 24 of `SECP256R1/384R1/521R1/256K1`, `ED25519/448`, `CURVE25519/448`,
   X448, ML-KEM); the tool's `--mode` default (`ECDH,ExDSA` for the four
   NIST-P/K types: a NIST key created without a mode has no usage flag on
   firmware 1.3.x, REQ-TOOL-009); and a one-line hint of the matching
-  hem-tool commands (`sign`, `keys pub`, `hpke`, `xwing`, `kdf`, `otp`).
+  hem-tool commands (`sign`, `verify`, `keys pub`, `ecdh`, `cipher`,
+  `mac`, `hpke`, `xwing`, `kdf`, `otp`).
 - `keys types` prints the whole table (one block per group); `keys types
   TYPE` one entry; auth class **none** - no traffic, works offline and
   before the SDK init (REQ-TOOL-024); an unknown `TYPE` -> exit 2 naming

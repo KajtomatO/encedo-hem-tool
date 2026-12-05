@@ -104,8 +104,9 @@ hem-tool 2.0 is tested, like the SDK, on the **virtual HEM**
 CI does and `./dev test it --playground` / `./dev test disposable
 --playground` run the live suites against it; `./dev test it --virtual`
 runs the non-destructive suite on the hosted development module. In CI the
-`live` job of `c-ci.yml` (on a dispatch and on `c-v*` tags) does the same
-on a fresh module per device policy. Certificate installation, the phone
+`live` job (`c-live.yml`, run by C CI on a dispatch and by C release on
+`c-v*` tags, where the release waits for it) does the same on a fresh
+module per device policy. Certificate installation, the phone
 app and firmware 1.2.x devices need a physical device (attended; see
 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
 
@@ -126,7 +127,7 @@ app and firmware 1.2.x devices need a physical device (attended; see
 ```
 requirements/  conformance/  workplan/  scripts/   the shared layer
 c/                                                  the C implementation (CMake; sdk/ submodule)
-.github/workflows/                                  c-ci.yml, c-release.yml
+.github/workflows/                                  c-ci.yml, c-release.yml, c-live.yml
 ```
 
 ## License

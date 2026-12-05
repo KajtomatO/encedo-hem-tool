@@ -60,7 +60,7 @@ A live test without its gate skips (exit 77). Where to run them:
   ```
 
   `up` copies the tracked files of `HEM_PLAYGROUND_SRC` (default
-  `../../hem-playground`, which must be at the commit `c-ci.yml` pins -
+  `../../hem-playground`, which must be at the commit `c-live.yml` pins -
   else `HEM_PLAYGROUND_ANY_COMMIT=1`; cloned from GitHub when absent),
   generates its `.env`, refuses a module that is not loopback-only or
   ports 80 / 443 already taken, and initialises it with this hem-tool's
@@ -84,9 +84,10 @@ A live test without its gate skips (exit 77). Where to run them:
   physical device `./dev test it` paces requests (150 ms) and retries a
   failed test (3 attempts).
 
-In CI the `live` job of `../.github/workflows/c-ci.yml` does what
+In CI the `live` job of `../.github/workflows/c-live.yml` does what
 `playground up` + `test it` + `test disposable` do, on a fresh module per
-device policy, on a dispatch and on `c-v*` tags.
+device policy: C CI runs it on a dispatch, C release on `c-v*` tags,
+before anything is published (`docs/RELEASING.md`).
 
 ## Package mode (the release build)
 

@@ -31,17 +31,41 @@ repository. The "where" column names repository files.
 - (5) "--passphrase, --master-words, --master-secret-hex REMOVED in 2.0.0
   (exit 2 naming the replacement; hidden passphrase prompt
   REQ-TOOL-067)."
-- (6) "--disk0-size: the device/SDK default was asked for." **Outcome, for
-  the user to confirm:** the SDK requires the value
-  (`ehem_init_params.storage_disk0size` "REQUIRED (> 0)", refused before
-  any I/O) and documents no default, and a PPA requires the cfg field.
-  hem-tool therefore keeps sending 8388608 sectors (4 GiB, the SDK's own
-  `EHEM_DISPOSABLE_DISK0_SECTORS`). The progress line says
-  `disk0 8388608 sectors (hem-tool's default - the device needs a value)`.
-  Where: c/src/init_cmd.c, c/src/wizard.c, c/src/registry.c
-  (`--disk0-size` row); REQ-TOOL-021 rev 6 "The disk0 default".
-  Alternative: a smaller default (e.g. 16384 = 8 MiB), or a required
-  option.
+- (6) "--disk0-size: the device/SDK default was asked for." The first
+  outcome (REQ-TOOL-021 rev 6: hem-tool keeps sending 8388608 sectors,
+  because the SDK requires a value and documents no default) was put to
+  the user, who answered (2026-12-05, to "what should the disk0 default
+  be"): "Refer default in encedo-manager". **Implemented (uncommitted):**
+  Encedo Manager's rule (encedo-manager 05cf964, app/views/personalise.js
+  `start()`, app/session.js). Without `--disk0-size`, init-device reads
+  the device status once (before the check-in) and init-wizard once
+  (after the firmware check); the card size is the sum over the status
+  `storage` entries of (last sector + 1), in whole GiB (2097152
+  sectors); from 2 GiB up disk0 = clamp(round(GiB / 4), 1, GiB - 1) GiB
+  (64 GiB -> 16 GiB = 33554432 sectors). With no usable card size of
+  2 GiB or more (an EPA, `0:-`, an unparseable entry, an unreadable
+  status) hem-tool sends its own fallback, 8388608 sectors (4 GiB) - item
+  56, answered "4 GiB (current)". The progress line says `disk0 N sectors (a quarter of the X
+  GiB card, Encedo Manager's default)` or `disk0 8388608 sectors (4 GiB,
+  hem-tool's fallback: card size unknown or under 2 GiB)`; an explicit
+  `--disk0-size` prints the plain line and costs no status read. The
+  hem-playground module reports a 14 GiB card, so the CI live job gets
+  4 GiB = 8388608 by the quarter rule (seen 2026-12-05). Where:
+  c/src/init_cmd.c / init_cmd.h (`hem_init_default_disk0`), c/src/wizard.c,
+  c/src/registry.c (the `init-device` page and `--disk0-size` row, the
+  `init-wizard` page); test_init_tool.c, test_wizard.c, test_registry.c;
+  REQ-TOOL-021 rev 7 "The disk0 default", REQ-TOOL-028 rev 9.
+- (7) "Make release wait" (2026-12-05, after rc1): no release or
+  pre-release is published unless the `live` job passed on that same tag.
+  **Implemented (uncommitted):** the job moved into the reusable workflow
+  .github/workflows/c-live.yml (`on: workflow_call` only, contents read,
+  no concurrency of its own); c-ci.yml calls it on `workflow_dispatch`
+  only, c-release.yml on `c-v*` tags, and the release job needs
+  `[linux, windows, live]`; c-release's `contents: write` moved from the
+  workflow to the release job; `ci_workflow` checks the three files;
+  `./dev playground` reads the pin from c-live.yml. Decision (2) stands:
+  the job still runs on a dispatch and on `c-v*` tags. REQ-PKG-005 rev 4,
+  revised/REQ-PKG-003 rev 5, c/docs/RELEASING.md.
 
 ## Defaults to confirm
 
@@ -421,8 +445,8 @@ where it lives.
       - the disposable wipe re-init uses a host-random master secret and
         restores user / e-mail / hostname / policy.
     - Where: c/tests/support/hem_live.h, c/tests/disposable/*,
-      .github/workflows/c-ci.yml `live`. REQ-PKG-004 rev 3, REQ-PKG-005
-      rev 3.
+      .github/workflows/c-live.yml `live` (in c-ci.yml until the
+      restructure of decision (7)). REQ-PKG-004 rev 3, REQ-PKG-005 rev 4.
 47. **`./dev playground`.**
     - Default: copies the tracked files of `../../hem-playground` at the
       CI pin into its own compose project / image tag
@@ -441,17 +465,23 @@ where it lives.
     - Proposal: name the new commands in the hints and extend REQ-027's
       list.
     - Where: c/src/keytypes.c.
+    - Done 2026-12-05 (commit 9ce53d6): the hints name `verify`, `ecdh`,
+      `cipher` and `mac`; revised/REQ-TOOL-027 rev 4 lists them.
 49. **Missing tag for REQ-PKG-005.** No code tag carries
     `implements: REQ-PKG-005`: c-ci.yml line 216 says "# REQ-PKG-005
     (draft): ..." without the keyword. The TRACE cell is therefore "in
     progress" (test tags only).
     - Proposal: a one-word comment fix in .github/workflows/c-ci.yml
       during STEP-T2-110.
+    - Done 2026-12-05: c-ci.yml carries `# implements: REQ-PKG-005`
+      above the `live` job. Since decision (7) the tag sits above the job
+      in c-live.yml and above the two callers (c-ci.yml, c-release.yml).
 50. **Revision mismatch for REQ-PKG-004.** Code comments cite
     "REQ-PKG-004 rev 4 - draft" (c/tests/CMakeLists.txt,
     c/tests/physical/CMakeLists.txt, c/tests/disposable/CMakeLists.txt,
     .github/workflows/c-ci.yml), but the draft is rev 3.
     - Proposal: align the comments, or the revision, at approval.
+    - Done 2026-12-05: the four comments cite "rev 3 - draft".
 51. **conformance/README.md range was stale.** The `exit-codes.json` row
     said "REQ-TOOL-003 ... 054", while the JSON `$comment` says "...
     066". The docs pass of 2026-12-05 corrected it in the working tree
@@ -473,6 +503,8 @@ revised/REQ-PKG-003, c/docs/RELEASING.md and the steps STEP-T2-130 /
       not a gate condition.
     - Alternative: both platforms, as at the T1 gate (the user ran
       Windows then).
+    - Answered 2026-12-05: the default stays (the Linux asset is the gate
+      condition).
 53. **An rc on the final SDK before c-v2.0.0.**
     - The conflict: c/docs/RELEASING.md requires "an rc of the same code
       was tested" before a final tag, and moving the pin to the SDK's
@@ -482,6 +514,8 @@ revised/REQ-PKG-003, c/docs/RELEASING.md and the steps STEP-T2-130 /
       smoke-tested like rc1, before the final tag (STEP-T2-140 DoD).
     - Alternative: an explicit exemption in RELEASING ("a pin move from
       the SDK's rc to its final of the same version needs no new rc").
+    - Answered 2026-12-05: the default stays (an extra rc on the final
+      SDK pin before c-v2.0.0).
 54. **The `live` job on the rc tag.** c-release does not wait for C CI's
     `live` job: both start on the tag push, so the pre-release is
     published even when `live` fails.
@@ -490,6 +524,19 @@ revised/REQ-PKG-003, c/docs/RELEASING.md and the steps STEP-T2-130 /
       wishes) and the fix ships as the next rc.
     - Alternative: make c-release wait for `live` (a workflow change,
       i.e. code - not done).
+    - Answered 2026-12-05: "Make release wait" - the alternative,
+      implemented (uncommitted; decision (7)). The live job is the
+      reusable .github/workflows/c-live.yml; c-release.yml calls it on
+      `c-v*` tags as its job `live` and the release job has `needs:
+      [linux, windows, live]`, so a red or cancelled live leg publishes
+      nothing - no pre-release to delete; the fix ships as the next rc.
+      C CI calls the job on a dispatch only, so a tag runs it once.
+      `ci_workflow` fails on a release without `live` in `needs`, a
+      widened caller `if:`, a job-level `if:` or `continue-on-error` in
+      c-live.yml, or a second caller. rc1 ran in the old shape (C CI's
+      live job green on the tag, 47526932548). REQ-PKG-005 rev 4,
+      revised/REQ-PKG-003 rev 5, c/docs/RELEASING.md, STEP-T2-110 / 130 /
+      140.
 55. **init-device help: the disk0 default (code; FIXED 2026-12-05 after the doc check).**
     The help of `init-device` says "default 8388608 sectors (4 GiB), the
     SDK's own value: the device needs one and neither it nor the SDK has
@@ -507,3 +554,28 @@ revised/REQ-PKG-003, c/docs/RELEASING.md and the steps STEP-T2-130 /
       and the page "defaults to 8388608 sectors (4 GiB), hem-tool's
       value: ..."; test_registry.c pins the new wording. Nothing to
       decide unless you want another value (decision (6)).
+    - Superseded 2026-12-05 by the answer to decision (6): the option row
+      now reads "(default: Encedo Manager's - a quarter of the card the
+      status reports, in whole GiB; else hem-tool's fallback 8388608 =
+      4 GiB: card size unknown or under 2 GiB)" and the page describes
+      the rule; test_registry.c pins both and checks that "hem-tool's
+      value" is gone.
+
+### I. Raised by the disk0 answer (2026-12-05)
+
+56. **disk0 fallback: 4 GiB or the Manager's 1 GiB.**
+    - The question: with no card size of 2 GiB or more (an EPA, the card
+      not mapped yet, an unreadable status) Encedo Manager's form sends
+      1 GiB (2097152 sectors): personalise.js
+      `Math.max(1, Math.min(totalGb - 1, Math.round(totalGb / 4) || 1))`
+      gives 1 for a total of 0 or 1 GiB, and the form always passes it;
+      app/session.js's `storage_disk0size ?? 8388608` applies only to a
+      caller that chose no split.
+    - Default: hem-tool keeps 8388608 sectors (4 GiB, the 1.x value) and
+      names it its own fallback in the progress line, the help and the
+      wizard.
+    - Alternative: follow the Manager exactly (2097152 sectors).
+    - Where: c/src/init_cmd.h (`HEM_INIT_DEFAULT_DISK0_SIZE`),
+      c/src/init_cmd.c, c/src/wizard.c, c/src/registry.c; REQ-TOOL-021
+      rev 7 "The disk0 default", REQ-TOOL-028 rev 9.
+    - **Answered 2026-12-05: "4 GiB (current)"** - the default stays.

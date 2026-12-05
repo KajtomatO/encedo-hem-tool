@@ -16,8 +16,9 @@ implementation on SDK encedo-hem-c-api **2.0.0-rc1**, which supports
 devices on firmware **1.3.x** only, with the device's 2.0 feature set
 bound: HPKE, X-Wing, KDF, HOTP/TOTP, ECDH, HMAC, AES / ChaCha20 ciphers and
 key wrap, attestation, key import, the storage reclaim and the device
-policy (user decisions of 2026-12-05, §1). It is implemented and verified
-on the virtual HEM (hem-playground) in the working tree; its plan, its new
+policy (user decisions of 2026-12-05, §1). It is implemented on
+`development` and verified on the virtual HEM (hem-playground);
+`c-v2.0.0-rc1` is published as a pre-release. Its plan, its new
 requirements and the revisions of approved ones await the user's
 approval.
 **hem-tool 1.3.0 stays the release for devices on firmware 1.2.2.**
@@ -87,19 +88,32 @@ milestone T2):
     REMOVED in 2.0.0:** each is refused with exit 2 naming its replacement;
     the passphrase is asked on the terminal with the input hidden when
     `EHEM_PASSPHRASE` is not set (REQ-TOOL-067, draft).
-14. **`init-device --disk0-size` default:** the device's / SDK's own default
-    was asked for. The SDK requires a value (`storage_disk0size` "REQUIRED
-    (> 0)", `include/ehem/auth.h` at 2.0.0-rc1) and documents none, so
-    hem-tool keeps sending 8388608 sectors (4 GiB, the value the SDK's own
-    disposable init uses), now labelled in sectors and as hem-tool's
-    default. *This outcome is recorded for the user to confirm.*
+14. **`init-device --disk0-size` default** ("Refer default in
+    encedo-manager", answering "what should the disk0 default be"): Encedo
+    Manager's rule (encedo-manager 05cf964, `app/views/personalise.js`
+    `start()`, `app/session.js`). Without `--disk0-size`, init-device and
+    init-wizard read the device status once; the card size is the sum of
+    its storage entries in whole GiB, and disk0 is a quarter of it,
+    rounded, clamped to 1 ... card - 1 GiB (64 GiB -> 16 GiB). With the
+    card size unknown or under 2 GiB (an EPA, the card not mapped yet, an
+    unreadable status) hem-tool sends its own fallback, 8388608 sectors
+    (4 GiB, the 1.x value; the Manager's form sends 1 GiB there - the
+    user kept 4 GiB, 2026-12-05, DECISIONS-TO-CONFIRM item 56). The SDK cannot omit the value
+    (`storage_disk0size` "REQUIRED (> 0)", `include/ehem/auth.h`); the
+    progress line names where it came from (REQ-TOOL-021 rev 7, draft).
+15. **The release waits for the `live` job** ("Make release wait"): no
+    release or pre-release is published unless the `live` job passed on
+    both policy legs on that same tag. The job is the reusable workflow
+    `c-live.yml`; C CI calls it on a dispatch, C release on `c-v*` tags,
+    and its `release` job needs it (REQ-PKG-005 rev 4, REQ-PKG-003 rev 5,
+    drafts).
 
 **The 1.x line.** hem-tool 1.3.0 (on SDK 1.2.0) stays the release for
 devices on firmware 1.2.2; hem-tool 2.x refuses those devices with exit 15
 and names 1.3.0. There is no maintenance branch - a 1.x fix would need a
 decision of its own.
 
-**Not yet approved.** Decisions 9-14 change §3-§5 below, and §3-§5 are
+**Not yet approved.** Decisions 9-15 change §3-§5 below, and §3-§5 are
 what approved requirements trace to: these section edits are themselves
 changed items of the T2 impact analysis (REQUIREMENTS-MANAGEMENT.md §6.2,
 `workplan/T2-proposal/IMPACT-ANALYSIS.md`) and are not to be committed
@@ -133,7 +147,7 @@ confirmation.
 
 What a user gets, in every implementation. The 1.x CLI (hem-tool 1.3.0)
 moved here from encedo-hem-c-api's ARCHITECTURE.md §8 at 1.2.0; hem-tool
-2.0.0 (§1 decisions 9-14) is described with what changed marked **2.0**.
+2.0.0 (§1 decisions 9-15) is described with what changed marked **2.0**.
 The 2.0 texts are drafts: revisions of REQ-TOOL-003 ... 012, 014 ... 016,
 018 ... 023, 027 and 028 (REQ-TOOL-013, 017, 024 and 025 are unchanged) and
 the new REQ-TOOL-031 ... 067 (§7 T2).
@@ -322,9 +336,12 @@ drafts):
   certificate only the real cloud delivers - the user's physical device,
   attended, `EHEM_ALLOW_DISRUPTIVE=1`; it skips on a `-sim` firmware and
   never runs in CI.
-- **The CI `live` job** (2.0): on `workflow_dispatch` and on `c-v*` tags
-  only, Linux, one leg per device policy (none; `raw_ecdh_enabled,
-  pubkey_in_search,pubkey_in_list`). Each leg starts a fresh hem-playground
+- **The CI `live` job** (2.0): the reusable workflow
+  `.github/workflows/c-live.yml`, called by C CI on `workflow_dispatch`
+  and by C release on `c-v*` tags - the release is published only after
+  it passed on the tag (section 1 decision 15). Linux, one leg per device
+  policy (none; `raw_ecdh_enabled,pubkey_in_search,pubkey_in_list`). Each
+  leg starts a fresh hem-playground
   module at the commit the SDK's live job pins, initialises it with the
   hem-tool binary it built (`init-device --policy` of the leg, a passphrase
   and master secret generated in the job, no repository secret), runs
@@ -400,10 +417,14 @@ drafts):
   MSYS2 UCRT64 submodule and package mode — the latter proves on every push
   that the runner's GCC links the package's archives. Every leg checks the
   pin (version, label, the submodule's tag). **2.0:** the `live` job (§4;
-  REQ-PKG-005, draft) - dispatch and `c-v*` tags, two policy legs, a fresh
-  hem-playground module per leg (45 min limit; a local replay of both legs
-  took about 3.5 min each, 2026-12-05). The concurrency group is per event,
-  so a push never cancels a dispatched live run.
+  REQ-PKG-005, draft) - the reusable `.github/workflows/c-live.yml` (`on:
+  workflow_call` only, contents read, no concurrency of its own: the
+  caller's group governs it), two policy legs, a fresh hem-playground
+  module per leg (45 min limit; a local replay of both legs took about
+  3.5 min each, 2026-12-05). C CI calls it on a dispatch only; the
+  concurrency group is per event, so a push never cancels a dispatched
+  live run. The offline check `ci_workflow` reads all three workflow
+  files.
 - **Release** (`.github/workflows/c-release.yml`, `c/scripts/release/`;
   REQ-PKG-003): a `c-v*` tag -> `fetch-sdk.sh` downloads and verifies the
   SDK package of the pinned **label** -> `package.sh` builds in package
@@ -414,13 +435,18 @@ drafts):
   build), packages `hem-tool-<tag version>-<os>-x86_64/{hem-tool[.exe],
   README.txt, LICENSES/}` (README.txt names the SDK label and the firmware
   the tool supports) -> the job publishes two archives + `SHA256SUMS`,
-  pre-release for `-rcN`, the text from the annotated tag. Runners
-  `ubuntu-22.04` (the SDK package's glibc floor) and `windows-latest`.
-  **Release rules for 2.0** (§1 decision 9; REQ-PKG-003 rev 4, draft): an
-  rc is tagged after the `live` job is green on the commit and is proven on
-  the virtual HEM; the final needs the SDK's final release pinned and an
-  attended run on a physical firmware 1.3.x device. Bumping the SDK pin and
-  the procedure: `c/docs/RELEASING.md`.
+  pre-release for `-rcN`, the text from the annotated tag. **2.0**: the
+  tag run also calls `c-live.yml` (job `live`) and the publishing job
+  needs `[linux, windows, live]` - a red or cancelled live leg publishes
+  nothing; the workflow reads contents, only the publishing job writes.
+  Runners `ubuntu-22.04` (the SDK package's glibc floor) and
+  `windows-latest`.
+  **Release rules for 2.0** (§1 decisions 9 and 15; REQ-PKG-003 rev 5,
+  draft): an rc is tagged after the `live` job is green on the commit
+  (a C CI dispatch), is published only after `live` passed again on the
+  tag, and is proven on the virtual HEM; the final needs the SDK's final
+  release pinned and an attended run on a physical firmware 1.3.x
+  device. Bumping the SDK pin and the procedure: `c/docs/RELEASING.md`.
 - **Known limitation:** device strings print through the Windows console's
   OEM code page (BACKLOG item 12).
 
@@ -433,7 +459,7 @@ conformance/         qr-payload.json, exit-codes.json, byte-values.json, hpke-en
                      cipher-envelope.json, README.md
 workplan/            TEMPLATE.md, todo/ doing/ done/ (T2-proposal/: the T2 plan awaiting approval)
 scripts/             trace_gen.py + trace_cfg.py (the TRACE generator)
-.github/workflows/   c-ci.yml, c-release.yml (one pair per implementation)
+.github/workflows/   c-ci.yml, c-release.yml, c-live.yml (the live job both call)
 c/                   the C implementation (a self-contained CMake project)
   CMakeLists.txt  cmake/sdk-version.cmake  dev  README.md  docs/RELEASING.md
   sdk/               submodule → encedo-hem-c-api @ the pinned tag (v2.0.0-rc1)
@@ -490,8 +516,9 @@ c/                   the C implementation (a self-contained CMake project)
     started together (the skeleton is only proven by the tests).
 - **T2 - hem-tool 2.0.0 on SDK 2.0.0 for firmware 1.3.x: `c-v2.0.0-rcN`,
   then `c-v2.0.0`** *(from the user decisions of 2026-12-05, §1 items
-  9-14; the work was done ahead of the plan's approval and sits uncommitted
-  in the working tree of `development`, 2026-12-05)*.
+  9-15; the work was done ahead of the plan's approval and was committed
+  on `development` with the user's grant, 2026-12-05; `c-v2.0.0-rc1` is
+  published)*.
   - **Goal:** every 1.x command working on firmware 1.3.x through SDK
     2.0, every SDK 2.0 binding the scope decision names reachable from the
     CLI, the secret-bearing flags gone, and an rc proven on the virtual HEM
@@ -524,14 +551,21 @@ c/                   the C implementation (a self-contained CMake project)
   - **E. Secrets off the command line** - `--passphrase`,
     `--master-words`, `--master-secret-hex` removed (exit 2 naming the
     replacement, checked over every argument before parsing so a value is
-    never echoed); the hidden passphrase prompt (REQ-TOOL-067); the disk0
-    default recorded (§1 item 14).
+    never echoed); the hidden passphrase prompt (REQ-TOOL-067). With them
+    (2026-12-05, after rc1): the `--disk0-size` default is Encedo
+    Manager's rule, from one status read (§1 item 14; REQ-TOOL-021 rev 7,
+    REQ-TOOL-028 rev 9).
   - **F. Live tests and the CI live job** - eight new integration tests
     driving `hem-tool-core` in process, the `disposable` and `physical`
     labels, `reboot` moved into the core, `./dev playground`,
-    `--virtual`, `--playground`; the `live` job in `c-ci.yml` and its
-    offline check `ci_workflow` (REQ-PKG-004 rev 3, REQ-PKG-005).
-  - *Evidence so far (2026-12-05, local, nothing pushed):* unit 45/45 with
+    `--virtual`, `--playground`; the `live` job and its offline check
+    `ci_workflow` (REQ-PKG-004 rev 3, REQ-PKG-005). Restructured
+    2026-12-05 after rc1 (section 1 decision 15): the job is the reusable
+    `c-live.yml`, called by `c-ci.yml` on a dispatch and by
+    `c-release.yml` on `c-v*` tags, whose release job needs it;
+    `ci_workflow` checks all three files (REQ-PKG-005 rev 4, REQ-PKG-003
+    rev 5).
+  - *Evidence so far (2026-12-05):* unit 45/45 with
     gcc, clang, wolfSSL and ASan+UBSan; the `live` job replayed step by
     step on the dev host, both legs integration 10/10 + disposable 4/4
     (about 3.5 min a leg, logs leak-free); `./dev test it --virtual` on the
@@ -540,9 +574,14 @@ c/                   the C implementation (a self-contained CMake project)
     (signatures, ECDH / HKDF, HMAC, cipher and key-wrap round trips, HPKE
     against an independent RFC 9180 implementation, X-Wing, HOTP / TOTP,
     attestation tokens) - no mismatch; `package.sh` against the
-    2.0.0-rc1 package passes, and refuses a final `c-v2.0.0` on it. Not
-    yet: any GitHub CI run of 2.0, Windows executed (MinGW compile checks
-    only), a physical device.
+    2.0.0-rc1 package passes, and refuses a final `c-v2.0.0` on it. On
+    GitHub: C CI green on `development` (push 47525713889, dispatch with
+    both live legs 47525772087), on the tag 47526932548 (live both legs),
+    C release 47526932611 (the pre-release; Windows built and its
+    release-job asserts passed); the published Linux binary smoke-tested
+    against a fresh local playground (STEP-T2-130). Not yet: the reusable
+    `c-live.yml` shape on GitHub (rc1 ran the earlier in-file job),
+    Windows executed against a device, a physical device.
   - *Specification:* REQ-TOOL-031 ... 067 and REQ-PKG-005 are new, in
     `requirements/` at status `draft`; the revisions of the approved
     REQ-TOOL-003 ... 012, 014 ... 016, 018 ... 023, 027, 028 and REQ-PKG-001
@@ -568,7 +607,8 @@ c/                   the C implementation (a self-contained CMake project)
     window 1; `attest token` drawing a nonce when none is given; one HKDF
     output per `ecdh` run; no `mac gen --out`; config, the status health
     lines and the envelope formats as additions to the scope; the disk0
-    default (§1 item 14).
+    fallback for a card of unknown size or under 2 GiB - hem-tool's 4 GiB,
+    where the Manager's form sends 1 GiB (§1 item 14).
   - *Out of scope:* other implementations; BACKLOG items 6-8 and 12; the
     passphrase session of item 9; `fw-upgrade`, `diag/*`, `storage
     unlock|lock`, `shutdown`; a 1.x maintenance branch; a Windows live leg;
@@ -582,18 +622,21 @@ c/                   the C implementation (a self-contained CMake project)
       Linux asset smoke-tested against a virtual HEM (`--version`,
       `status` showing `-sim`, `keys list`, `random 32`) - the Windows
       asset is covered by the release job's asserts, a hand run by the
-      user is welcome but not a gate condition; the docs checklist; TRACE
-      regenerated. c-release does not wait for the tag's `live` job (both
-      start on the tag push): if `live` fails on the tag, the pre-release
-      is deleted (the tag too, if the user wishes) and the fix ships as
-      the next rc.
+      user is welcome but not a gate condition (DECISIONS-TO-CONFIRM item
+      52, confirmed 2026-12-05); the docs checklist; TRACE regenerated.
+      From the next tag on, c-release runs `live` on the tag itself and
+      publishes only after both legs passed (section 1 decision 15): if
+      `live` fails on the tag, nothing is published and the fix ships as
+      the next rc. (rc1 ran before that: C CI's `live` job beside the
+      release run.)
     - **final** (`c-v2.0.0`): the SDK's final `v2.0.0` published and
       pinned (label without `-rc`), the suite and a dispatched `live` run
       green on it, and - since the pin move changes the shipped binary - a
-      `c-v2.0.0-rcN` built on that pin and smoke-tested as above (proposed
-      default; decision (1) does not require it, DECISIONS-TO-CONFIRM
-      item 53); an attended run on a physical device on firmware 1.3.x,
-      recorded in the owning REQs -
+      `c-v2.0.0-rcN` built on that pin and smoke-tested as above
+      (decision (1) does not require it; DECISIONS-TO-CONFIRM item 53,
+      confirmed 2026-12-05); the final tag's own release run publishes
+      only after its `live` legs passed; an attended run on a physical
+      device on firmware 1.3.x, recorded in the owning REQs -
       `cert-install`, `tls-recover`, `recovery`'s certificate legs,
       `ext pair` / `ext login` / `--mobile`, `init-wizard`, the
       `physical` label; exit 15 shown against a firmware 1.2.x device if
@@ -648,7 +691,10 @@ c/                   the C implementation (a self-contained CMake project)
    wiped device whose clock is not set), so hem-tool's exit code there
    (1 / 3 / 16) may differ from the virtual HEM's; reboots take time on
    hardware (no down gap is ever seen on the simulator); the device's own
-   TLS 1.3 listener, clock drift and the USB disks are not simulated. The
+   TLS 1.3 listener, clock drift and the USB disks are not simulated, and
+   the status `storage` entries init-device's disk0 default is computed
+   from were seen on the simulator only (a 14 GiB card; a misread entry
+   falls back to 4 GiB, it does not fail the init). The
    attended physical run of the final gate (§7 T2) decides; a difference
    is recorded in the owning REQ.
 8. **The hosted virtual HEM is shared with the SDK's suite.** Both suites
@@ -657,7 +703,7 @@ c/                   the C implementation (a self-contained CMake project)
    be initialised, wiped or rebooted by a hem-tool run. Mitigation:
    `./dev` refuses `disposable` and `-d` with `--virtual`; one suite at a
    time; the CI job never touches it (its own module per leg).
-9. **hem-playground pin drift.** `c-ci.yml` pins hem-playground at the
+9. **hem-playground pin drift.** `c-live.yml` pins hem-playground at the
    commit the SDK's live job pins (f475f49, 2026-11-26); `./dev playground`
    reads that pin and refuses a checkout at another commit (unless
    `HEM_PLAYGROUND_ANY_COMMIT=1`). When the SDK moves its pin, the

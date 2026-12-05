@@ -1,5 +1,5 @@
 Docs changed for the T2 proposal (hem-tool 2.0.0 on SDK 2.0.0-rc1), 2026-12-05.
-Uncommitted; nothing committed, pushed or tagged. Originals before this pass:
+First pass uncommitted at the time; since committed (9ce53d6..021cd2a). Originals before this pass:
 the git HEAD versions (conformance/README.md had earlier uncommitted edits).
 
 ARCHITECTURE.md
@@ -60,3 +60,35 @@ BACKLOG.md
   REQ-TOOL-010 rev 3 the same.
 conformance/README.md
   one non-ASCII ellipsis replaced by "...".
+
+Docs pass after rc1 (two user answers of 2026-12-05: the disk0 default
+"Refer default in encedo-manager", and "Make release wait"), uncommitted:
+ARCHITECTURE.md
+  1: item 14 rewritten (Encedo Manager's disk0 rule, hem-tool's 4 GiB
+     fallback, DECISIONS item 56); new item 15 (the release waits for the
+     live job); "decisions 9-14" -> 9-15 (sections 1, 3, 7).
+  4: the CI live job is the reusable c-live.yml, called by C CI on a
+     dispatch and by C release on c-v* tags.  5.1: CI (c-live.yml, no
+     concurrency of its own, ci_workflow over three files), release (the
+     live caller, needs [linux, windows, live], only the publishing job
+     writes; REQ-PKG-003 rev 5).  6: layout lists c-live.yml.
+  7 T2: parts E (disk0 default) and F (restructure), the defaults list
+     (the disk0 fallback instead of the disk0 default), the rc gate (no
+     publish without live on the tag; items 52 / 53 confirmed).
+  8: risk 7 (the storage entries seen on the simulator only), risk 9 (the
+     pin is in c-live.yml).
+README.md
+  Testing on the virtual HEM: the live job in c-live.yml, the release
+  waiting for it; layout lists c-live.yml.
+c/README.md
+  the playground pin is c-live.yml's; the CI live job's file and callers.
+c/dev
+  header comment only: the playground pin is c-live.yml's.
+c/docs/RELEASING.md
+  (by the CI change itself) the tag flow: the release waits for live.
+workplan/T2-proposal/
+  DECISIONS-TO-CONFIRM.md (decision (6) answered and implemented, new
+  (7), items 46 / 49 where the job lives, 52-54 answered, 55 superseded,
+  new item 56), IMPACT-ANALYSIS.md (TOOL-021 4 -> 7, TOOL-028 6 -> 9,
+  PKG-003 3 -> 5, the after-rc1 paragraph, REVERIFY notes, defect 1),
+  README.md, steps/STEP-T2-050 (the disk0 answer, item 56).
