@@ -13,14 +13,7 @@
 
 static void sreport(FILE *err, ehem_ctx *ctx, ehem_rc rc, const char *what)
 {
-    const ehem_error *e = ehem_last_error(ctx);
-    fprintf(err, "error: %s: %s\n", what, ehem_rc_str(rc));
-    if (e != NULL && e->message != NULL && e->message[0] != '\0') {
-        fprintf(err, "  detail: %s\n", e->message);
-    }
-    if (e != NULL && e->http_status != 0) {
-        fprintf(err, "  http status: %ld\n", e->http_status);
-    }
+    hem_tool_report(err, ctx, rc, what);   /* REQ-TOOL-037: a 400 says so */
 }
 
 /* Render a unix timestamp as UTC "YYYY-MM-DD HH:MM:SSZ" ("-" when 0). */
@@ -53,9 +46,14 @@ int hem_selftest_run(ehem_ctx *ctx, const hem_selftest_opts *o)
     ehem_rc rc;
     int ret;
 
+    ret = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                 o->mobile, err);
+    if (ret != 0) {
+        return ret;
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_SELFTEST_USAGE : HEM_SELFTEST_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_SELFTEST_USAGE, HEM_SELFTEST_RUNTIME);
     }
 
     fprintf(err, "note: selftest re-runs the device's test battery on every "
@@ -63,7 +61,12 @@ int hem_selftest_run(ehem_ctx *ctx, const hem_selftest_opts *o)
     rc = ehem_system_selftest(ctx, &info);
     if (rc != EHEM_OK) {
         sreport(err, ctx, rc, "selftest");
-        return hem_tool_auth_exit(rc, err, HEM_SELFTEST_RUNTIME);
+        if (rc == EHEM_ERR_STATE) {
+            /* REQ-TOOL-032: the device runs one self-test at a time (409). */
+            fprintf(err, "another self-test is running\n");
+        }
+        return hem_tool_fail_exit(ctx, rc, err, HEM_SELFTEST_USAGE,
+                                  HEM_SELFTEST_RUNTIME);
     }
 
     fprintf(out, "selftest: %s (fls_state %lld)\n",
@@ -75,6 +78,34 @@ int hem_selftest_run(ehem_ctx *ctx, const hem_selftest_opts *o)
     fprint_ts(out, "last KAT pass", info->last_kat_ts);
     if (info->kat_busy) {
         fprintf(out, "  %-20s yes\n", "KAT running");
+    }
+    /* Firmware 1.3.x: a nonzero CC-mode mask disables runtime tests - their
+     * failures reach fls_raw only, never the verdict above, so show both. */
+    if (info->cc_mode > 0) {
+        static const char *const names[4] = { "KAT", "TRNG", "temperature",
+                                               "integrity" };
+        int i, first = 1;
+        fprintf(out, "  %-20s 0x%02llx (runtime tests disabled:", "CC mode mask",
+                (unsigned long long)info->cc_mode);
+        for (i = 0; i < 4; i++) {
+            if (info->cc_mode & (1 << i)) {
+                fprintf(out, "%s %s", first ? "" : ",", names[i]);
+                first = 0;
+            }
+        }
+        fprintf(out, ")\n");
+    }
+    if (info->has_selftests) {
+        /* Firmware 1.3.x: which runtime self-tests run and set the failure
+         * state (off = disabled by the CC-mode mask). */
+        fprintf(out, "  %-20s KAT %s, TRNG %s, temperature %s, integrity %s\n",
+                "runtime tests", info->st_kat ? "on" : "off",
+                info->st_trng ? "on" : "off", info->st_temp ? "on" : "off",
+                info->st_integrity ? "on" : "off");
+    }
+    if (info->fls_raw > 0) {
+        fprintf(out, "  %-20s %lld (failures incl. disabled tests)\n",
+                "fls_raw", (long long)info->fls_raw);
     }
     if (info->se_state >= 0) {
         fprintf(out, "  %-20s %lld\n", "secure enclave", (long long)info->se_state);

@@ -258,7 +258,8 @@ static void test_version_report(void **state)
     ehem_build_info_get(&bi);
     assert_int_equal(count(s, "\n"), 4);
     assert_string_equal(hem_tool_version(), HEM_TOOL_VERSION_STRING);
-    assert_string_not_equal(hem_tool_version(), ehem_version());  /* two versions */
+    /* Two versions, each from its own source (hem-tool 2.0.0 and SDK 2.0.0
+     * happen to share the number; the source is what counts). */
     snprintf(expect, sizeof expect, "hem-tool %s\nsdk:       encedo-hem %s\n",
              hem_tool_version(), ehem_version());
     assert_memory_equal(s, expect, strlen(expect));     /* first two lines, exact */

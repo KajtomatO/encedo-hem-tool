@@ -41,16 +41,7 @@ static void sleep_ms(unsigned ms)
 /* Print the last-error detail recorded on the context. */
 static void report(FILE *err, ehem_ctx *ctx, ehem_rc rc, const char *what)
 {
-    const ehem_error *e = ehem_last_error(ctx);
-    fprintf(err, "error: %s: %s\n", what, ehem_rc_str(rc));
-    if (e != NULL) {
-        if (e->message != NULL && e->message[0] != '\0') {
-            fprintf(err, "  detail: %s\n", e->message);
-        }
-        if (e->device_payload != NULL) {
-            fprintf(err, "  device: %s\n", e->device_payload);
-        }
-    }
+    hem_tool_report(err, ctx, rc, what);   /* REQ-TOOL-037: a 400 says so */
 }
 
 int hem_cert_install_run(ehem_ctx *ctx, const hem_cert_install_opts *o)
@@ -65,6 +56,7 @@ int hem_cert_install_run(ehem_ctx *ctx, const hem_cert_install_opts *o)
     ehem_cert_install_info *inst = NULL;
     ehem_status_info       *st   = NULL;
     ehem_rc rc;
+    const char *pw = o->passphrase;   /* EHEM_PASSPHRASE, or the prompt */
     int ret;
     unsigned i;
 
@@ -73,7 +65,8 @@ int hem_cert_install_run(ehem_ctx *ctx, const hem_cert_install_opts *o)
     rc = ehem_system_checkin(ctx, &ci);
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "check-in");
-        return HEM_CERT_CHECKIN_FAILED;
+        /* A busy device is 16, not the check-in step's 4 (REQ-TOOL-032). */
+        return hem_tool_auth_exit(rc, err, HEM_CERT_CHECKIN_FAILED);
     }
     if (ci->newcrt_chain == NULL) {
         /* The broker only delivers a chain when it considers the device's cert
@@ -124,42 +117,67 @@ int hem_cert_install_run(ehem_ctx *ctx, const hem_cert_install_opts *o)
     /* From here on the tool MUTATES device state (install + reboot). The
      * credential check stays HERE, after skip-if-current, so a
      * credential-less run can still exit 0 "already current". */
-    if (!o->mobile && (o->passphrase == NULL || o->passphrase[0] == '\0')) {
-        fprintf(err, "error: installing needs authentication - "
-                     "set EHEM_PASSPHRASE / pass --passphrase, or use "
-                     "--mobile\n");
+    /* implements: REQ-TOOL-067 - asked here, when an install is needed
+     * (EHEM_PASSPHRASE unset): a check that ends "already current" needs no
+     * credential. */
+    if (hem_tool_ask_passphrase(&pw, o->mobile, false, true, err) != 0) {
         ret = HEM_CERT_NO_PASSPHRASE;
         goto cleanup;
     }
-    fprintf(out, "installing the new certificate and rebooting the device...\n");
+    if (!o->mobile && pw == NULL) {
+        fprintf(err, "error: installing needs authentication - "
+                     "set EHEM_PASSPHRASE, or use --mobile\n");
+        ret = HEM_CERT_NO_PASSPHRASE;
+        goto cleanup;
+    }
+    /* Firmware 1.3.1 installs the delivered certificate during the check-in
+     * itself (`newcrt` "OK" → cert_updated: stored, served after the next
+     * boot). Then only the reboot is left; the manual install below runs
+     * only when the device refused the delivered certificate ("ERROR") or
+     * did not answer about it (an older firmware). */
+    if (ci->cert_updated) {
+        fprintf(out, "the device stored the delivered certificate during the "
+                     "check-in; rebooting it to apply...\n");
+    } else {
+        if (ci->newcrt != NULL) {
+            fprintf(out, "the device refused the delivered certificate during "
+                         "the check-in (%s) - installing it explicitly\n",
+                    ci->newcrt);
+        }
+        fprintf(out, "installing the new certificate and rebooting the "
+                     "device...\n");
+    }
 
-    rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
+    rc = hem_tool_login(ctx, pw, o->mobile, err);
     if (rc != EHEM_OK) {
         ret = HEM_CERT_AUTH_FAILED;
         goto cleanup;
     }
 
-    /* 4. Install (POST /api/system/config {"tls":{"crt":...}}, scope system:config). */
-    rc = ehem_system_config_install_cert(ctx, ci->newcrt_chain, &inst);
-    if (rc != EHEM_OK) {
-        report(err, ctx, rc, "installing the certificate");
-        ret = (rc == EHEM_ERR_AUTH_FAILED || rc == EHEM_ERR_AUTH_EXPIRED ||
-               rc == EHEM_ERR_SCOPE_DENIED) ? HEM_CERT_AUTH_FAILED
-                                            : HEM_CERT_INSTALL_FAILED;
-        ret = hem_tool_auth_exit(rc, err, ret);
-        goto cleanup;
-    }
-    if (!inst->updated) {
-        fprintf(err, "error: the device did not store the certificate\n");
-        ret = HEM_CERT_INSTALL_FAILED;
-        goto cleanup;
+    /* 4. Install (POST /api/system/config {"tls":{"crt":...}}, scope
+     *    system:config) - unless the check-in already stored it. */
+    if (!ci->cert_updated) {
+        rc = ehem_system_config_install_cert(ctx, ci->newcrt_chain, &inst);
+        if (rc != EHEM_OK) {
+            report(err, ctx, rc, "installing the certificate");
+            ret = (rc == EHEM_ERR_AUTH_FAILED || rc == EHEM_ERR_AUTH_EXPIRED ||
+                   rc == EHEM_ERR_SCOPE_DENIED) ? HEM_CERT_AUTH_FAILED
+                                                : HEM_CERT_INSTALL_FAILED;
+            ret = hem_tool_auth_exit(rc, err, ret);
+            goto cleanup;
+        }
+        if (!inst->updated) {
+            fprintf(err, "error: the device did not store the certificate\n");
+            ret = HEM_CERT_INSTALL_FAILED;
+            goto cleanup;
+        }
     }
 
     /* 5. Reboot (the firmware loads the TLS cert from flash only at boot). */
     rc = ehem_system_reboot(ctx);
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "reboot");
-        ret = HEM_CERT_REBOOT_FAILED;
+        ret = hem_tool_auth_exit(rc, err, HEM_CERT_REBOOT_FAILED);
         goto cleanup;
     }
 

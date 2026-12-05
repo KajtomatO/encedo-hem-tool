@@ -1,0 +1,29 @@
+{
+  "$comment": "The BYTES option values of hem-tool (REQ-TOOL-040): hex:, b64:, file: or text:, an unprefixed value refused. `value` is the option's argument as typed; `file` (when present) is the hex of the file content behind the placeholder {FILE}; {MISSING} names a path that does not exist. `expect` is the decoded bytes in lowercase hex, \"absent\" (the option counts as not given) or \"refused\" (the usage exit 2, before any request).",
+  "vectors": [
+    { "value": "text:abc", "expect": "616263" },
+    { "value": "text:hex:00", "expect": "6865783a3030" },
+    { "value": "hex:00FF", "expect": "00ff" },
+    { "value": "hex:00ff", "expect": "00ff" },
+    { "value": "b64:AAE=", "expect": "0001" },
+    { "value": "b64:AAEC", "expect": "000102" },
+    { "value": "file:{FILE}", "file": "000aff", "expect": "000aff" },
+    { "value": "", "expect": "absent" },
+    { "value": "hex:", "expect": "absent" },
+    { "value": "b64:", "expect": "absent" },
+    { "value": "text:", "expect": "absent" },
+    { "value": "file:{FILE}", "file": "", "expect": "absent" },
+    { "value": "abc", "expect": "refused" },
+    { "value": "hex00ff", "expect": "refused" },
+    { "value": "file.bin", "expect": "refused" },
+    { "value": "HEX:00", "expect": "refused" },
+    { "value": "hex:0", "expect": "refused" },
+    { "value": "hex:zz", "expect": "refused" },
+    { "value": "hex:00 11", "expect": "refused" },
+    { "value": "b64:AAE", "expect": "refused" },
+    { "value": "b64:A A=", "expect": "refused" },
+    { "value": "b64:AAE=AAE=", "expect": "refused" },
+    { "value": "file:{MISSING}", "expect": "refused" },
+    { "value": "file:", "expect": "refused" }
+  ]
+}

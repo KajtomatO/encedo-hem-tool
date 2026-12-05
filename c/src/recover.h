@@ -37,6 +37,8 @@ typedef struct {
     unsigned    poll_delay_ms; /* delay between polls, VERBATIM (0 = none) */
     FILE       *out;           /* progress (NULL → stdout) */
     FILE       *err;           /* diagnostics (NULL → stderr) */
+    bool        check_firmware; /* REQ-TOOL-031 after the local checks
+                                 * (hem_tool_firmware_gate) */
 } hem_recover_opts;
 
 /*

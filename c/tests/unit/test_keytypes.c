@@ -2,7 +2,10 @@
  * test_keytypes.c — hem-tool's key-type documentation (hem-tool-core
  * keytypes.c): one table behind `keys gen -h` and `keys types [TYPE]`.
  *
- * verifies: REQ-TOOL-027 (exactly 23 rows; each classifies through the SDK's
+ * verifies: REQ-TOOL-027 (rev 4: exactly 24 rows - SHA1 the HMAC-SHA1 OTP
+ *           seed; the exact raw signature sizes, no DER size; the modes each
+ *           type takes; the six --mode literals in `keys gen -h`; each
+ *           row classifies through the SDK's
  *           ehem_key_type_parse to its declared, distinct family; the purpose
  *           groups agree with the classifier's signability and public-key
  *           facts; the --mode default is keys.h's constant for exactly the
@@ -75,7 +78,7 @@ static char *run_types(const char *type, int expect_rc, char **err_out)
     return s;
 }
 
-/* The table: 23 rows, each classified by the SDK to its declared family,
+/* The table: 24 rows, each classified by the SDK to its declared family,
  * all distinct and known. */
 static void test_rows_classify(void **state)
 {
@@ -84,7 +87,8 @@ static void test_rows_classify(void **state)
     const hem_keytype *t = hem_keytypes(&n);
 
     assert_non_null(t);
-    assert_int_equal(n, 23);
+    assert_int_equal(n, 24);
+    assert_int_equal(hem_keytype_find("SHA1")->family, EHEM_KEY_FAMILY_HMAC_SHA1);
     for (i = 0; i < n; i++) {
         ehem_key_type_info info;
         assert_int_equal(ehem_key_type_parse(t[i].name, &info), EHEM_OK);
@@ -112,10 +116,11 @@ static void test_groups_match_classifier(void **state)
 
     for (i = 0; i < n; i++) {
         ehem_key_type_info info;
-        int symmetric = (t[i].group == HEM_KT_AES || t[i].group == HEM_KT_HMAC);
+        int symmetric = (t[i].group == HEM_KT_AES || t[i].group == HEM_KT_HMAC ||
+                         t[i].group == HEM_KT_OTP);
         assert_int_equal(ehem_key_type_parse(t[i].name, &info), EHEM_OK);
         assert_int_equal(hem_keytype_group_signs(t[i].group) != 0,
-                         info.sig_max_len > 0);
+                         info.sig_len > 0);
         assert_int_equal(symmetric, info.pubkey_len == 0);
         if (hem_keytype_group_agrees(t[i].group)) {
             assert_true(info.pubkey_len > 0);        /* agreement needs a public half */
@@ -166,6 +171,15 @@ static void test_gen_help_lists_all(void **state)
     assert_non_null(strstr(s, "keys types"));
     assert_non_null(strstr(s, HEM_KEYS_GEN_NIST_MODE));
     assert_non_null(strstr(s, "--label"));       /* its own options still there */
+    {
+        size_t nm = 0, k;
+        const char *const *m = hem_keys_gen_modes(&nm);
+        assert_int_equal(nm, 6);
+        assert_non_null(strstr(s, "modes (--mode, exactly one of):"));
+        for (k = 0; k < nm; k++) {
+            assert_true(has_token(s, m[k]));
+        }
+    }
     free(s);
 }
 
@@ -183,7 +197,10 @@ static void test_keys_types_output(void **state)
         assert_true(has_token(s, t[i].name));
     }
     assert_non_null(strstr(s, "public key 32 B, signature 64 B"));   /* ED25519 */
-    assert_non_null(strstr(s, "signature up to 141 B (DER)"));       /* SECP521R1 */
+    assert_non_null(strstr(s, "signature 132 B"));                   /* SECP521R1 raw */
+    assert_non_null(strstr(s, "signature 3309 B"));                  /* MLDSA65 */
+    assert_null(strstr(s, "DER"));
+    assert_null(strstr(s, "random --kid"));
     assert_non_null(strstr(s, "--mode " HEM_KEYS_GEN_NIST_MODE));
     assert_string_equal(err, "");
     free(s);
@@ -201,6 +218,27 @@ static void test_keys_types_output(void **state)
 
     s = run_types("SECP256K1", 0, &err);
     assert_non_null(strstr(s, "--mode " HEM_KEYS_GEN_NIST_MODE));
+    assert_null(strstr(s, "HPKE"));              /* P-256/384/521 only */
+    free(s);
+    free(err);
+
+    s = run_types("SECP256R1", 0, &err);
+    assert_non_null(strstr(s, "signature 64 B"));
+    assert_non_null(strstr(s, "no usage flag"));
+    free(s);
+    free(err);
+
+    s = run_types("SHA1", 0, &err);
+    assert_non_null(strstr(s, "otp code"));
+    assert_non_null(strstr(s, "otp derive"));
+    free(s);
+    free(err);
+
+    s = run_types("CURVE25519", 0, &err);
+    assert_non_null(strstr(s, "ECDH_RAW"));
+    assert_non_null(strstr(s, "HPKE"));
+    assert_non_null(strstr(s, "hpke"));
+    assert_non_null(strstr(s, "xwing"));
     free(s);
     free(err);
 

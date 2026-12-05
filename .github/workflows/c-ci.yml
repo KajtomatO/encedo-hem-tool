@@ -1,9 +1,9 @@
 # C CI — build the C implementation and run its unit suite on Linux and
 # Windows (MSYS2 UCRT64), in both SDK modes (REQ-PKG-004):
 #   submodule  the SDK built from c/sdk (the pinned tag): gcc, clang, and the
-#              wolfSSL backend on Linux; UCRT64 on Windows — the 23 unit tests
-#              and the gates (ascii_strings, tests_backend_free,
-#              public_api_only, conformance_sync)
+#              wolfSSL backend on Linux; UCRT64 on Windows — the unit tests
+#              (label `unit`, the gates included: ascii_strings,
+#              tests_backend_free, public_api_only, conformance_sync)
 #   package    the shipped shape: hem-tool built against the SDK's PUBLISHED
 #              static package of the pinned version (fetch-sdk.sh), no tests —
 #              the every-push proof of the release link path; the Windows one
@@ -11,9 +11,19 @@
 # implements: REQ-PKG-004, REQ-PKG-002 (the package legs: no SDK source on
 #             any include path)
 #
-# Only the `unit` label runs here: the live tests need the dev HEM and stay
-# local (EHEM_TEST_URL is never set in CI); disruptive tests never run
-# automatically (ARCHITECTURE.md §4).
+# The `linux` and `windows` legs run the `unit` label only: they have no
+# module, and the live tests' gate (no EHEM_TEST_URL -> skip) keeps them
+# green. The live labels run only in the `live` job (REQ-PKG-005 - draft),
+# on Linux, on `workflow_dispatch` and on `c-v*` tag pushes - every other
+# push and every pull request shows it skipped: it starts a fresh
+# hem-playground module on the runner's loopback interface (the commit the
+# SDK's own live job pins), initialises it with hem-tool's OWN init-device
+# over http:// with a passphrase and a master secret it generates (Caddy
+# serves the module over HTTPS with its local CA; a playground module takes
+# no tls-recover), runs `integration`, then `disposable` against it and
+# removes it - never a hosted or physical module. The `disruptive` label
+# (a module the operator owns) and the `physical` label (cert-install) never
+# run in CI (ARCHITECTURE.md section 4, REQ-PKG-004 rev 3 - draft).
 
 name: C CI
 
@@ -32,8 +42,12 @@ on:
       - '.github/workflows/c-ci.yml'
   workflow_dispatch:
 
+# Cancel superseded runs on the same ref - per event: pushes and pull
+# requests still supersede their own earlier runs of the ref, while a
+# dispatched run (the live job) is superseded only by a later dispatch of the
+# same ref, never by a push. A tag is its own ref.
 concurrency:
-  group: c-ci-${{ github.ref }}
+  group: c-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -59,10 +73,16 @@ jobs:
         id: pin
         run: |
           pin="$(sed -n -E 's/^set\(HEM_TOOL_SDK_VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\).*/\1/p' c/cmake/sdk-version.cmake)"
-          tag="$(git -C c/sdk describe --tags --exact-match)"
-          echo "pin=$pin submodule=$tag"
-          [ "$tag" = "v$pin" ] || { echo "::error::c/sdk is at $tag, the pin says v$pin"; exit 1; }
+          label="$(sed -n -E 's/^set\(HEM_TOOL_SDK_TAG[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)\).*/\1/p' c/cmake/sdk-version.cmake)"
+          # Every tag on the submodule's commit: an rc promoted unchanged
+          # carries the rc and the final tag, `describe` names only one.
+          tags="$(git -C c/sdk tag --points-at HEAD | tr -d '\r' | tr '\n' ' ')"
+          echo "pin=$pin label=$label submodule tags: $tags"
+          [ -n "$pin" ] && [ -n "$label" ] || { echo "::error::cannot read HEM_TOOL_SDK_VERSION / HEM_TOOL_SDK_TAG"; exit 1; }
+          case "$label" in "$pin"|"$pin"-rc*) ;; *) echo "::error::the label $label is not $pin or $pin-rcN"; exit 1 ;; esac
+          git -C c/sdk tag --points-at HEAD | tr -d '\r' | grep -qx "v$label" || { echo "::error::c/sdk is at [$tags], the pin says v$label"; exit 1; }
           echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
 
       # The SDK's own installer (cmake, ninja, pkg-config, libcurl, wolfSSL,
       # cmocka); the OpenSSL legs add the distro's OpenSSL headers.
@@ -96,7 +116,7 @@ jobs:
         if: matrix.mode == 'package'
         run: |
           fail() { echo "::error::$*"; exit 1; }
-          PKG="$PWD/deps-sdk/encedo-hem-${{ steps.pin.outputs.pin }}-linux-x86_64"
+          PKG="$PWD/deps-sdk/encedo-hem-${{ steps.pin.outputs.label }}-linux-x86_64"
           cmake -S c -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHEM_TOOL_SDK_MODE=package \
             -DCMAKE_PREFIX_PATH="$PKG" -DOPENSSL_ROOT_DIR="$PKG" -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_EXE_LINKER_FLAGS=-static-libgcc
@@ -149,10 +169,16 @@ jobs:
         id: pin
         run: |
           pin="$(sed -n -E 's/^set\(HEM_TOOL_SDK_VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\).*/\1/p' c/cmake/sdk-version.cmake)"
-          tag="$(git -C c/sdk describe --tags --exact-match)"
-          echo "pin=$pin submodule=$tag"
-          [ "$tag" = "v$pin" ] || { echo "::error::c/sdk is at $tag, the pin says v$pin"; exit 1; }
+          label="$(sed -n -E 's/^set\(HEM_TOOL_SDK_TAG[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)\).*/\1/p' c/cmake/sdk-version.cmake)"
+          # Every tag on the submodule's commit: an rc promoted unchanged
+          # carries the rc and the final tag, `describe` names only one.
+          tags="$(git -C c/sdk tag --points-at HEAD | tr -d '\r' | tr '\n' ' ')"
+          echo "pin=$pin label=$label submodule tags: $tags"
+          [ -n "$pin" ] && [ -n "$label" ] || { echo "::error::cannot read HEM_TOOL_SDK_VERSION / HEM_TOOL_SDK_TAG"; exit 1; }
+          case "$label" in "$pin"|"$pin"-rc*) ;; *) echo "::error::the label $label is not $pin or $pin-rcN"; exit 1 ;; esac
+          git -C c/sdk tag --points-at HEAD | tr -d '\r' | grep -qx "v$label" || { echo "::error::c/sdk is at [$tags], the pin says v$label"; exit 1; }
           echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
 
       - name: Configure and build (submodule mode)
         if: matrix.mode == 'submodule'
@@ -172,7 +198,7 @@ jobs:
         if: matrix.mode == 'package'
         run: |
           fail() { echo "::error::$*"; exit 1; }
-          PKG="$(cygpath -m "$PWD/deps-sdk/encedo-hem-${{ steps.pin.outputs.pin }}-windows-x86_64")"
+          PKG="$(cygpath -m "$PWD/deps-sdk/encedo-hem-${{ steps.pin.outputs.label }}-windows-x86_64")"
           cmake -S c -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHEM_TOOL_SDK_MODE=package \
             -DCMAKE_PREFIX_PATH="$PKG" -DOPENSSL_ROOT_DIR="$PKG" -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_EXE_LINKER_FLAGS=-static
@@ -186,3 +212,297 @@ jobs:
           other="$(objdump -p build/hem-tool.exe | awk '/DLL Name:/ {print tolower($3)}' | sort -u \
             | grep -E -v '^(api-ms-win-[a-z0-9-]+|ucrtbase|kernel32|advapi32|user32|gdi32|ws2_32|crypt32|bcrypt|secur32|iphlpapi|normaliz|wldap32|ntdll|shell32|ole32|rpcrt4|userenv)\.dll$' || true)"
           [ -z "$other" ] || fail "hem-tool.exe imports a DLL that is not a Windows system DLL: $other"
+
+  # REQ-PKG-005 (draft): the live suite against a hem-playground module this
+  # job starts on the runner's loopback interface (Docker Compose, Caddy's
+  # local CA), one leg per device policy. Only on a dispatch (Actions -> C CI
+  # -> Run workflow, or `gh workflow run c-ci.yml --ref <branch>`) and on
+  # `c-v*` tag pushes. No repository secret: the passphrase and the master
+  # secret are generated in the job, live in 0600 files under $RUNNER_TEMP,
+  # are masked, and each step that needs one reads it in its own `run:`.
+  # Outbound: github.com, Docker Hub, the Alpine mirror, the Ubuntu archive
+  # and api.encedo.com (the init's check-in, the re-inits of the disposable
+  # wipes). Uploads the ctest logs only, after a leak check. hem-tool always
+  # derives the sign-in key with the SDK's 600 000 PBKDF2 rounds: the job
+  # never sets EHEM_TEST_KDF_ITERS (hem-tool's live tests do not build the
+  # SDK's KDF seam, and a module initialised at another count would refuse
+  # the CLI's sign-ins). Replay it locally: ./dev playground up --policy P,
+  # then ./dev test it --playground and ./dev test disposable --playground.
+  # implements: REQ-PKG-005
+  live:
+    name: Live hem-tool on a fresh hem-playground (policy ${{ matrix.policy }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/c-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: policy-none, policy: 'none' }
+          - { id: policy-all,  policy: 'raw_ecdh_enabled,pubkey_in_search,pubkey_in_list' }
+    # No request pacing: the 150 ms pace of ./dev answers a fw 1.2.2 device
+    # stall the playground does not emulate (its limit: 3000 requests / min /
+    # module). One attempt per test (no --repeat): a flake turns the leg red.
+    env:
+      EHEM_TEST_URL: https://test.localhost
+      EHEM_URL: https://test.localhost
+      EHEM_TEST_PACE_MS: '0'
+    steps:
+      - name: Start the clock
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg"
+          chmod 700 "$RUNNER_TEMP/pg"
+          echo "job_start=$(date +%s)" > "$RUNNER_TEMP/pg/times"
+
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # The playground's code is pinned to a full commit - the one the SDK's
+      # own live job pins (encedo-hem-c-api .github/workflows/ci.yml; a change
+      # of it is a commit of this file; ./dev playground reads it from here).
+      # Its base images and the Alpine openssl package float: their digests /
+      # version go to the job summary.
+      - name: Check out hem-playground (pinned commit)
+        uses: actions/checkout@v5
+        with:
+          repository: encedo/hem-playground
+          ref: f475f49f0d85c915977a7e0544720f994b75ea17
+          path: hem-playground
+          persist-credentials: false
+
+      # .gitmodules names SSH URLs; both submodules are public over HTTPS.
+      # Only manager/ (and its nested sdk/) goes into the image.
+      - name: Fetch the playground's submodules (public, HTTPS)
+        working-directory: hem-playground
+        run: |
+          set -euo pipefail
+          git -c "url.https://github.com/.insteadOf=git@github.com:" \
+              -c protocol.file.allow=never submodule update --init --recursive manager
+          git submodule status --recursive
+          git log -1 --format='hem-playground %H %cs' | tee "$RUNNER_TEMP/pg/commit"
+
+      # The compose file reads .env: a fresh session secret and data key, and
+      # a self-signed P-256 attestation pair (attest show reads it). Then the
+      # resolved Compose model must publish on 127.0.0.1 only - Caddy's
+      # ports, no other service's, no host networking (the model carries the
+      # .env values: it is never printed).
+      - name: Local .env (generated in the job, never uploaded); loopback-only ports
+        working-directory: hem-playground
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/pg/att.key"
+          openssl req -new -x509 -key "$RUNNER_TEMP/pg/att.key" -days 2 -sha256 \
+            -subj "/CN=hem-playground hem-tool CI attestation (test only)" -out "$RUNNER_TEMP/pg/att.crt"
+          {
+            echo "SESSION_SECRET=$(openssl rand -hex 32)"
+            echo "PG_DATA_KEY=$(openssl rand -base64 32)"
+            echo "PG_ATT_KEY=$(openssl pkcs8 -topk8 -nocrypt -in "$RUNNER_TEMP/pg/att.key" | base64 -w0)"
+            echo "PG_ATT_CERT=$(base64 -w0 "$RUNNER_TEMP/pg/att.crt")"
+          } > .env
+          docker compose config --format json | python3 -I -c '
+          import json, sys
+          m = json.load(sys.stdin)
+          bad = []
+          for name, svc in sorted(m.get("services", {}).items()):
+              if str(svc.get("network_mode", "")).startswith("host"):
+                  bad.append(name + ": host networking")
+              ports = svc.get("ports") or []
+              if ports and name != "caddy":
+                  bad.append(name + ": publishes ports")
+              for p in ports:
+                  if p.get("host_ip") != "127.0.0.1":
+                      bad.append(name + ": port " + str(p.get("published")) + " not on 127.0.0.1")
+              print(name + ": " + (", ".join("127.0.0.1:" + str(p.get("published")) + "->" + str(p.get("target")) for p in ports) or "no ports"))
+          if not m.get("services", {}).get("caddy", {}).get("ports"):
+              bad.append("caddy publishes nothing")
+          for b in bad:
+              print("::error::the Compose model is not loopback-only: " + b)
+          sys.exit(1 if bad else 0)
+          '
+
+      - name: Build and pull the playground images
+        working-directory: hem-playground
+        run: |
+          set -euo pipefail
+          t=$(date +%s)
+          docker compose --progress plain build app 2>&1 | tee "$RUNNER_TEMP/pg/build.log"
+          echo "image_build_s=$(( $(date +%s) - t ))" >> "$RUNNER_TEMP/pg/times"
+          t=$(date +%s)
+          docker compose pull redis caddy
+          echo "image_pull_s=$(( $(date +%s) - t ))" >> "$RUNNER_TEMP/pg/times"
+          {
+            echo "redis:7.4-alpine $(docker image inspect --format '{{json .RepoDigests}}' redis:7.4-alpine)"
+            echo "caddy:2.10-alpine $(docker image inspect --format '{{json .RepoDigests}}' caddy:2.10-alpine)"
+            from="$(grep -o 'node:24-alpine@sha256:[0-9a-f]*' "$RUNNER_TEMP/pg/build.log" | head -n 1 || true)"
+            echo "app base (the FROM line of the plain build log): ${from:-not in the build log}"
+          } | tee "$RUNNER_TEMP/pg/digests"
+
+      # No /etc/hosts entry: libcurl (the SDK's and the curl CLI's) resolves
+      # localhost and *.localhost to ::1 / 127.0.0.1 itself. Caddy's root
+      # becomes EHEM_TEST_CACERT (the tests) and --cacert (the CLI steps).
+      - name: Start the module and wait for its first answer
+        working-directory: hem-playground
+        run: |
+          set -euo pipefail
+          t=$(date +%s.%N)
+          docker compose up -d
+          code=000
+          for _ in $(seq 1 300); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "$EHEM_TEST_URL/api/system/version" || true)
+            [ "$code" = 200 ] && break
+            sleep 0.2
+          done
+          [ "$code" = 200 ] || { echo "::error::the module did not answer"; docker compose ps; exit 1; }
+          echo "first_answer_s=$(awk -v a="$t" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}')" >> "$RUNNER_TEMP/pg/times"
+          docker compose exec -T app apk info -e -v openssl | tee "$RUNNER_TEMP/pg/openssl"
+          docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/pg/caddy-root.crt"
+          echo "EHEM_TEST_CACERT=$RUNNER_TEMP/pg/caddy-root.crt" >> "$GITHUB_ENV"
+
+      # What ships: gcc + OpenSSL, the SDK from the submodule, tests on.
+      - name: Install dependencies
+        run: |
+          ./c/sdk/scripts/install-deps-linux.sh --yes
+          sudo apt-get install -y --no-install-recommends libssl-dev
+
+      - name: Configure and build hem-tool (gcc, OpenSSL, tests)
+        run: |
+          set -euo pipefail
+          t=$(date +%s)
+          cmake -S c -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DEHEM_CRYPTO_BACKEND=openssl
+          cmake --build build
+          echo "build_s=$(( $(date +%s) - t ))" >> "$RUNNER_TEMP/pg/times"
+
+      # The passphrase and the master secret: generated here, 0600, masked;
+      # read from the files by each step that needs them, never written to
+      # $GITHUB_ENV. hem-tool's own init-device initialises the fresh module
+      # over http:// (it checks in first - the module has no clock), with the
+      # leg's policy; `config` over HTTPS reads the policy back.
+      - name: Initialise the module with hem-tool init-device (the leg's policy)
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl rand -base64 24 | tr -d '\n' > "$RUNNER_TEMP/pg/pass"
+          openssl rand -hex 32 > "$RUNNER_TEMP/pg/master"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/pg/pass")"
+          echo "::add-mask::$(head -n 1 "$RUNNER_TEMP/pg/master")"
+          t=$(date +%s)
+          build/hem-tool --cacert "$EHEM_TEST_CACERT" status | tee "$RUNNER_TEMP/live-init.log"
+          grep -q '^  inited: no$' "$RUNNER_TEMP/live-init.log" \
+            || { echo "::error::not a fresh module"; exit 1; }
+          EHEM_PASSPHRASE="$(cat "$RUNNER_TEMP/pg/pass")" \
+            build/hem-tool --url http://test.localhost init-device \
+              --user "hem-tool CI playground" --email test@playground.local \
+              --hostname test.localhost --master-file "$RUNNER_TEMP/pg/master" \
+              --policy '${{ matrix.policy }}' 2>&1 | tee -a "$RUNNER_TEMP/live-init.log"
+          EHEM_PASSPHRASE="$(cat "$RUNNER_TEMP/pg/pass")" \
+            build/hem-tool --cacert "$EHEM_TEST_CACERT" config 2>&1 | tee -a "$RUNNER_TEMP/live-init.log"
+          grep -q '^policy: ${{ matrix.policy }} (' "$RUNNER_TEMP/live-init.log" \
+            || { echo "::error::the policy read back is not ${{ matrix.policy }}"; exit 1; }
+          echo "init_s=$(( $(date +%s) - t ))" >> "$RUNNER_TEMP/pg/times"
+
+      # A skipped test (exit 77) leaves ctest's exit at 0, so each label's
+      # step also fails when its log shows CTest's Skipped mark: the job sets
+      # every variable the live tests need, so a skip means one did not run.
+      # The per-test limit is the tests' CTest TIMEOUT property (300 s).
+      - name: Live suite, integration label
+        run: |
+          set -uo pipefail
+          EHEM_TEST_PASSPHRASE="$(cat "$RUNNER_TEMP/pg/pass")"; export EHEM_TEST_PASSPHRASE
+          t=$(date +%s)
+          ctest --test-dir build -L integration --output-on-failure --no-tests=error \
+                --output-log "$RUNNER_TEMP/ctest-integration.log"
+          rc=$?
+          echo "integration_s=$(( $(date +%s) - t ))" >> "$RUNNER_TEMP/pg/times"
+          if grep -F -e '***Skipped' -e '(Skipped)' "$RUNNER_TEMP/ctest-integration.log"; then
+            echo "::error::a test of the integration label was skipped - every live test runs in this job"
+            rc=1
+          fi
+          exit $rc
+
+      # Last: these tests reboot, reclaim and wipe the module (each wipe
+      # re-initialises it with hem-tool's init-device, the leg's passphrase
+      # and policy). They pass the SDK's REQ-TEST-010 guard first (the
+      # opt-in below, the loopback host, no proxy, a -sim firmware).
+      # Verbose: their findings go into the log.
+      - name: Live suite, disposable label (reboot, defrag, wipe + init on the job's own module)
+        if: ${{ !cancelled() }}
+        env:
+          EHEM_TEST_DISPOSABLE: '1'
+        run: |
+          set -uo pipefail
+          EHEM_TEST_PASSPHRASE="$(cat "$RUNNER_TEMP/pg/pass")"; export EHEM_TEST_PASSPHRASE
+          t=$(date +%s)
+          ctest --test-dir build -L disposable -V --output-on-failure --no-tests=error \
+                --output-log "$RUNNER_TEMP/ctest-disposable.log"
+          rc=$?
+          echo "disposable_s=$(( $(date +%s) - t ))" >> "$RUNNER_TEMP/pg/times"
+          if grep -F -e '***Skipped' -e '(Skipped)' "$RUNNER_TEMP/ctest-disposable.log"; then
+            echo "::error::a test of the disposable label was skipped - every live test runs in this job"
+            rc=1
+          fi
+          exit $rc
+
+      # Neither the passphrase nor the master secret may appear in a log that
+      # is uploaded. A hit fails the job, and then nothing is uploaded.
+      - name: Leak check (no passphrase or master secret in the logs)
+        id: leak
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          leak=0
+          for secret in pass master; do
+            if [ ! -s "$RUNNER_TEMP/pg/$secret" ]; then
+              echo "no $secret file was generated - nothing to search for"
+              continue
+            fi
+            head -n 1 "$RUNNER_TEMP/pg/$secret" | tr -d '\n' > "$RUNNER_TEMP/pg/needle"
+            for f in "$RUNNER_TEMP"/ctest-*.log "$RUNNER_TEMP"/live-*.log; do
+              [ -e "$f" ] || continue
+              if grep -qF -f "$RUNNER_TEMP/pg/needle" "$f"; then
+                echo "::error::the $secret appears in $(basename "$f")"
+                leak=1
+              else
+                echo "no $secret in $(basename "$f") ($(wc -l < "$f") lines)"
+              fi
+            done
+          done
+          rm -f "$RUNNER_TEMP/pg/needle"
+          exit $leak
+
+      - name: Upload the logs (only)
+        if: ${{ !cancelled() && steps.leak.outcome == 'success' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: live-logs-${{ matrix.id }}
+          path: |
+            ${{ runner.temp }}/ctest-*.log
+            ${{ runner.temp }}/live-*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Job summary (timings, playground commit, image digests, openssl)
+        if: always()
+        run: |
+          echo "job_end=$(date +%s)" >> "$RUNNER_TEMP/pg/times"
+          {
+            echo "Live hem-tool suite, policy ${{ matrix.policy }}"
+            echo '```'
+            cat "$RUNNER_TEMP/pg/commit" "$RUNNER_TEMP/pg/digests" 2>/dev/null || true
+            echo "app openssl package: $(cat "$RUNNER_TEMP/pg/openssl" 2>/dev/null || echo unknown)"
+            cat "$RUNNER_TEMP/pg/times"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The Node server (PID 1) ignores SIGTERM: a short grace period instead
+      # of the default 10 s. The volumes (module, Caddy CA) go with it; the
+      # secrets, the attestation key and the .env are removed.
+      - name: Stop the module and remove the generated files
+        if: always()
+        working-directory: hem-playground
+        run: |
+          docker compose down -v -t 1 || true
+          rm -f "$RUNNER_TEMP/pg/pass" "$RUNNER_TEMP/pg/master" "$RUNNER_TEMP/pg/att.key" .env

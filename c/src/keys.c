@@ -1,7 +1,8 @@
 /*
  * keys.c — hem-tool `keys` subcommands + the protected-key classifier.
  *
- * implements: REQ-TOOL-004, REQ-TOOL-005, REQ-TOOL-006, REQ-TOOL-009
+ * implements: REQ-TOOL-004, REQ-TOOL-005, REQ-TOOL-006, REQ-TOOL-009,
+ *             REQ-TOOL-011, REQ-TOOL-033, REQ-TOOL-036
  *
  * Public-API-only (include/ehem/), so the same code drives the real device from
  * main() and the fake transport from the unit test.
@@ -10,6 +11,7 @@
 #include "tool_auth.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,7 +45,11 @@ static bool ci_contains(const char *hay, const char *ndl_lower)
     return false;
 }
 
-bool hem_key_is_protected(const char *label)
+/* implements: REQ-TOOL-005 - the rule constants live here and nowhere else
+ * in production code. */
+const char HEM_KEY_PAIRING_PREFIX[] = "EXTAID";
+
+bool hem_key_label_is_protected(const char *label)
 {
     if (label == NULL) {
         return false;
@@ -55,6 +61,42 @@ bool hem_key_is_protected(const char *label)
     }
     /* Paired phone authenticators (any case, any position). */
     return ci_contains(label, "(android)") || ci_contains(label, "(iphone)");
+}
+
+bool hem_key_type_is_system(const char *type)
+{
+    ehem_key_type_info ti;
+
+    if (type == NULL || ehem_key_type_parse(type, &ti) != EHEM_OK) {
+        return false;
+    }
+    /* The GENERIC_DER role, or the certificate / DER private-key family:
+     * the TLS key and certificate, the attestation key and certificate. */
+    return (ti.roles & EHEM_KEY_ROLE_GENERIC_DER) != 0 ||
+           ti.family == EHEM_KEY_FAMILY_CERT ||
+           ti.family == EHEM_KEY_FAMILY_DER_PKEY;
+}
+
+bool hem_key_descr_is_pairing(const uint8_t *descr, size_t descr_len)
+{
+    return descr != NULL && descr_len >= HEM_KEY_PAIRING_PREFIX_LEN &&
+           memcmp(descr, HEM_KEY_PAIRING_PREFIX, HEM_KEY_PAIRING_PREFIX_LEN) == 0;
+}
+
+bool hem_key_is_protected(const char *label, const char *type,
+                          const uint8_t *descr, size_t descr_len)
+{
+    return hem_key_type_is_system(type) ||
+           hem_key_descr_is_pairing(descr, descr_len) ||
+           hem_key_label_is_protected(label);
+}
+
+bool hem_key_entry_is_protected(const ehem_key_entry *e)
+{
+    if (e == NULL) {
+        return false;
+    }
+    return hem_key_is_protected(e->label, e->type, e->descr, e->descr_len);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -70,22 +112,22 @@ static void fprint_key(FILE *f, const char *indent, const ehem_key_entry *e,
             (suffix != NULL) ? suffix : "");
 }
 
-/* Print the last-error detail recorded on the context. */
+/* Print the last-error detail recorded on the context (a device 400 adds
+ * "the device rejected the request", REQ-TOOL-037). */
 static void report(FILE *err, ehem_ctx *ctx, ehem_rc rc, const char *what)
 {
-    const ehem_error *e = ehem_last_error(ctx);
-    fprintf(err, "error: %s: %s\n", what, ehem_rc_str(rc));
-    if (e != NULL) {
-        if (e->message != NULL && e->message[0] != '\0') {
-            fprintf(err, "  detail: %s\n", e->message);
-        }
-        if (e->http_status != 0) {
-            fprintf(err, "  http status: %ld\n", e->http_status);
-        }
-        if (e->device_payload != NULL) {
-            fprintf(err, "  device: %s\n", e->device_payload);
-        }
+    hem_tool_report(err, ctx, rc, what);
+}
+
+/* A listed key that could carry a public key: an asymmetric family with a
+ * fixed public-key size, and not a GENERIC_DER system record (REQ-TOOL-036). */
+static bool could_carry_pubkey(const ehem_key_entry *e)
+{
+    ehem_key_type_info ti;
+    if (e->type == NULL || ehem_key_type_parse(e->type, &ti) != EHEM_OK) {
+        return false;
     }
+    return ti.pubkey_len > 0 && (ti.roles & EHEM_KEY_ROLE_GENERIC_DER) == 0;
 }
 
 int hem_keys_list_run(ehem_ctx *ctx, const hem_keys_opts *o)
@@ -96,30 +138,67 @@ int hem_keys_list_run(ehem_ctx *ctx, const hem_keys_opts *o)
     ehem_rc rc;
     size_t i;
     unsigned long protected_count = 0;
-
+    unsigned long with_pk = 0, could_carry = 0;
 
     /* Login is lazy (no traffic); the list call performs the auth exchange. */
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_KEYS_USAGE : HEM_KEYS_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
-    rc = ehem_key_list_all(ctx, &page);
+    /* implements: REQ-TOOL-036 - the public-key form of the walk; the same
+     * scope (keymgmt:list), the device decides by its pubkey_in_list policy. */
+    rc = ehem_key_list_all(ctx, o->pubkey ? EHEM_KEY_LIST_PUBKEY : 0, &page);
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "keys list");
-        return hem_tool_auth_exit(rc, err, HEM_KEYS_RUNTIME);
+        return hem_tool_fail_exit(ctx, rc, err, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
     for (i = 0; i < page->listed; i++) {
         const ehem_key_entry *e = &page->entries[i];
-        bool prot = hem_key_is_protected(e->label);
+        bool prot = hem_key_entry_is_protected(e);
         if (prot) {
             protected_count++;
         }
         fprint_key(out, "  ", e, prot ? "  [PROTECTED]" : "");
+        if (o->pubkey) {
+            if (could_carry_pubkey(e)) {
+                could_carry++;
+            }
+            if (e->pubkey != NULL && e->pubkey_len > 0) {
+                fprintf(out, "      pubkey: ");
+                hem_tool_fprint_b64(out, e->pubkey, e->pubkey_len);
+                fputc('\n', out);
+                with_pk++;
+            }
+        }
     }
-    fprintf(out, "\n%lu key(s), %lu protected\n",
-            (unsigned long)page->listed, protected_count);
+    if (o->pubkey) {
+        fprintf(out, "\n%lu key(s), %lu protected, %lu with a public key\n",
+                (unsigned long)page->listed, protected_count, with_pk);
+        if (could_carry > 0 && with_pk == 0) {
+            fprintf(err, "note: the device returned no public keys - its "
+                         "pubkey_in_list policy is off (set only at "
+                         "initialisation: init-device --policy "
+                         "pubkey_in_list)\n");
+        }
+    } else {
+        fprintf(out, "\n%lu key(s), %lu protected\n",
+                (unsigned long)page->listed, protected_count);
+    }
+    if (page->invalid > 0) {
+        /* Records the device could not read (flash CRC) - not listed. */
+        fprintf(err, "note: the device skipped %lld unreadable key record(s) "
+                     "- a key-storage fault, see hem-tool status\n",
+                (long long)page->invalid);
+    }
 
     ehem_key_page_free(page);
     return HEM_KEYS_OK;
@@ -199,9 +278,16 @@ int hem_keys_pub_run(ehem_ctx *ctx, const hem_keys_pub_opts *o)
         return HEM_KEYS_USAGE;
     }
 
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_KEYS_USAGE : HEM_KEYS_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
     rc = ehem_key_get(ctx, o->kid, &d);
@@ -211,7 +297,7 @@ int hem_keys_pub_run(ehem_ctx *ctx, const hem_keys_pub_opts *o)
     }
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "keys pub");
-        return hem_tool_auth_exit(rc, err, HEM_KEYS_RUNTIME);
+        return hem_tool_fail_exit(ctx, rc, err, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
     if (d->pubkey != NULL) {
@@ -242,17 +328,38 @@ int hem_keys_pub_run(ehem_ctx *ctx, const hem_keys_pub_opts *o)
 
     (void)ehem_key_type_parse(d->type, &info);    /* NULLs already excluded */
     fprintf(out, "kid:      %s\n", o->kid);
+    if (d->label != NULL) {
+        fprintf(out, "label:    %s\n", d->label);
+    }
     fprintf(out, "type:     %s\n", d->type);
     fprintf(out, "family:   %s\n", ehem_key_family_str(info.family));
     if (info.modes != 0) {
-        fprintf(out, "modes:    %s%s%s\n",
-                (info.modes & EHEM_KEY_MODE_EXDSA) ? "ExDSA" : "",
-                (info.modes == (EHEM_KEY_MODE_EXDSA | EHEM_KEY_MODE_ECDH))
-                    ? "," : "",
-                (info.modes & EHEM_KEY_MODE_ECDH) ? "ECDH" : "");
+        fprintf(out, "modes:   ");
+        if (info.modes & EHEM_KEY_MODE_EXDSA) {
+            fprintf(out, " ExDSA");
+        }
+        if (info.modes & EHEM_KEY_MODE_ECDH) {
+            fprintf(out, " ECDH");
+        }
+        if (info.modes & EHEM_KEY_MODE_ECDH_RAW) {
+            fprintf(out, " ECDH_RAW");
+        }
+        if (info.modes & EHEM_KEY_MODE_HPKE) {
+            fprintf(out, " HPKE");
+        }
+        fputc('\n', out);
+    }
+    if (d->created != 0) {
+        fprintf(out, "created:  %lld\n", (long long)d->created);
     }
     if (d->updated != 0) {
         fprintf(out, "updated:  %lld\n", (long long)d->updated);
+    }
+    if (hem_key_type_is_system(d->type) && d->pubkey != NULL) {
+        /* A private-key DER record (TLS / attestation key): the device
+         * returns only the compressed EC point of it. */
+        fprintf(out, "note:     a device system record - only its public EC "
+                     "point is shown\n");
     }
     if (material != NULL) {
         fprintf(out, "%s:%s", material_name,
@@ -276,17 +383,88 @@ int hem_keys_pub_run(ehem_ctx *ctx, const hem_keys_pub_opts *o)
 /* keys gen (REQ-TOOL-009)                                                    */
 /* -------------------------------------------------------------------------- */
 
-/* The three exact mode literals the device matches by strcmp (api_keymgmt.c). */
-static bool mode_literal_ok(const char *m)
+/* The six exact mode literals firmware 1.3.x matches (OAS 1.3.1 4742-4765):
+ * the device silently ignores a malformed mode and creates the key without
+ * the intended flags, so the tool keeps this allowlist (REQ-TOOL-009). */
+static const char *const GEN_MODES[] = {
+    "ECDH", "ExDSA", "ECDH,ExDSA", "ECDH_RAW", "ECDH_RAW,ExDSA", "HPKE"
+};
+#define GEN_MODE_COUNT (sizeof GEN_MODES / sizeof GEN_MODES[0])
+
+const char *const *hem_keys_gen_modes(size_t *count)
 {
-    return strcmp(m, "ECDH") == 0 ||
-           strcmp(m, "ExDSA") == 0 ||
-           strcmp(m, "ECDH,ExDSA") == 0;
+    if (count != NULL) {
+        *count = GEN_MODE_COUNT;
+    }
+    return GEN_MODES;
 }
 
-/* A NIST-P/K family's device default (ECDH-only) cannot sign — so the tool
- * defaults these to HEM_KEYS_GEN_NIST_MODE when --mode is omitted (python
- * OQ-19); every other family sends no mode. */
+static bool mode_literal_ok(const char *m)
+{
+    size_t i;
+    for (i = 0; i < GEN_MODE_COUNT; i++) {
+        if (strcmp(m, GEN_MODES[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A label of 1..EHEM_KEY_LABEL_MAX printable ASCII bytes (0x20..0x7E). */
+static bool label_ok(const char *label)
+{
+    size_t i, n;
+    if (label == NULL) {
+        return false;
+    }
+    n = strlen(label);
+    if (n == 0 || n > EHEM_KEY_LABEL_MAX) {
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)label[i];
+        if (c < 0x20 || c > 0x7e) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The local label / descr checks of keys gen and keys update (exit 2,
+ * nothing sent): 1..64 printable label, a descr of at most 128 bytes not
+ * starting with the reserved pairing prefix. `label` / `descr` NULL = not
+ * given. Returns true when they pass; else one line on `err`. */
+static bool fields_ok(const char *label, const char *descr, FILE *err)
+{
+    if (label != NULL && !label_ok(label)) {
+        fprintf(err, "error: --label must be 1..%d printable ASCII "
+                     "characters (0x20..0x7E)\n", EHEM_KEY_LABEL_MAX);
+        return false;
+    }
+    if (descr != NULL && strlen(descr) > EHEM_KEY_DESCR_MAX) {
+        fprintf(err, "error: --descr must be at most %d bytes\n",
+                EHEM_KEY_DESCR_MAX);
+        return false;
+    }
+    if (descr != NULL &&
+        hem_key_descr_is_pairing((const uint8_t *)descr, strlen(descr))) {
+        fprintf(err, "error: a descr starting with \"%s\" is reserved for the "
+                     "paired-authenticator records the device creates\n",
+                HEM_KEY_PAIRING_PREFIX);
+        return false;
+    }
+    return true;
+}
+
+bool hem_key_fields_ok(const char *label, const char *descr, FILE *err)
+{
+    return fields_ok(label, descr, err != NULL ? err : stderr);
+}
+
+/* A NIST-P/K key created without a mode has no usage flag at all on
+ * firmware 1.3.x (it can neither sign nor agree; 1.2.2 gave it ECDH) — so
+ * the tool defaults these to HEM_KEYS_GEN_NIST_MODE when --mode is omitted
+ * (python OQ-19); every other family sends no mode. */
 const char *hem_keys_gen_default_mode(ehem_key_family f)
 {
     if (f == EHEM_KEY_FAMILY_SECP256R1 || f == EHEM_KEY_FAMILY_SECP384R1 ||
@@ -317,28 +495,40 @@ int hem_keys_gen_run(ehem_ctx *ctx, const hem_keys_gen_opts *o)
         return HEM_KEYS_USAGE;
     }
     if (o->mode != NULL && !mode_literal_ok(o->mode)) {
-        fprintf(err, "error: --mode must be one of ECDH, ExDSA, ECDH,ExDSA "
-                     "(got '%s')\n", o->mode);
+        fprintf(err, "error: --mode must be one of ECDH, ExDSA, ECDH,ExDSA, "
+                     "ECDH_RAW, ECDH_RAW,ExDSA, HPKE (got '%s')\n", o->mode);
+        return HEM_KEYS_USAGE;
+    }
+    if (!fields_ok(o->label, o->descr, err)) {
         return HEM_KEYS_USAGE;
     }
 
     /* Pick the effective mode. Explicit --mode wins. Otherwise a NIST-P/K key
-     * gets ECDH,ExDSA (so it can sign — the device default ECDH-only cannot),
-     * every other family gets no mode (the device ignores it). */
+     * gets ECDH,ExDSA (a NIST key created without a mode has no usage flag),
+     * every other family gets no mode (the device ignores it or the type
+     * fixes the usage). */
     mode = o->mode;
     if (mode == NULL) {
         (void)ehem_key_type_parse(o->type, &info);
         mode = hem_keys_gen_default_mode(info.family);
         if (mode != NULL) {
             fprintf(err, "note: defaulting --mode to %s for %s "
-                         "(the device default is ECDH-only and cannot sign; "
-                         "pass --mode to override)\n", mode, o->type);
+                         "(firmware 1.3.x gives a NIST key created without a "
+                         "mode no usage flag; pass --mode to override)\n",
+                    mode, o->type);
         }
     }
 
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_KEYS_USAGE : HEM_KEYS_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
     memset(&p, 0, sizeof p);
@@ -350,19 +540,20 @@ int hem_keys_gen_run(ehem_ctx *ctx, const hem_keys_gen_opts *o)
         p.descr_len = strlen(o->descr);
     }
 
-    rc = ehem_key_create(ctx, &p, kid);
-    if (rc == EHEM_ERR_ARG) {
-        /* Client-side validation (label/descr bound) — a usage error. */
-        const ehem_error *e = ehem_last_error(ctx);
-        fprintf(err, "error: %s\n",
-                (e != NULL && e->message != NULL && e->message[0] != '\0')
-                    ? e->message
-                    : "invalid key parameters");
-        return HEM_KEYS_USAGE;
-    }
+    rc = ehem_key_create(ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
+        long st = ehem_last_error(ctx)->http_status;
         report(err, ctx, rc, "keys gen");
-        return hem_tool_auth_exit(rc, err, HEM_KEYS_RUNTIME);
+        if (rc == EHEM_ERR_STATE && st == 409) {
+            /* implements: REQ-TOOL-032 - the create's 409 is mostly a full
+             * user key storage on firmware 1.3.x. */
+            fprintf(err, "the key storage is full - delete keys and reclaim "
+                         "the space (hem-tool defrag)\n");
+        }
+        if (rc == EHEM_ERR_DEVICE && st == 500) {
+            fprintf(err, "the key may already be stored - check keys list\n");
+        }
+        return hem_tool_fail_exit(ctx, rc, err, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
     fprintf(out, "%s\n", kid);
@@ -458,6 +649,7 @@ int hem_keys_rm_run(ehem_ctx *ctx, const hem_keys_rm_opts *o)
     size_t reg_fail = 0, prot_fail = 0, prot_skip = 0;
     size_t n, i;
     ehem_rc rc;
+    ehem_rc first_fail = EHEM_OK;   /* the first failed delete's rc */
     int exit_code = HEM_KEYS_OK;
 
     /* Selection: exactly one of --all / --label-prefix. */
@@ -471,14 +663,31 @@ int hem_keys_rm_run(ehem_ctx *ctx, const hem_keys_rm_opts *o)
         return HEM_KEYS_USAGE;
     }
 
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_KEYS_USAGE : HEM_KEYS_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
-    rc = ehem_key_list_all(ctx, &page);
+    if (!o->dry_run) {
+        /* implements: REQ-TOOL-033 - the list and every delete on ONE
+         * acquisition (one login, or one push naming both scopes). A dry
+         * run only lists: its one scope is acquired on first use. */
+        int pret = hem_tool_prefetch(ctx, "keymgmt:list keymgmt:del", err,
+                                     HEM_KEYS_RUNTIME);
+        if (pret != 0) {
+            return pret;
+        }
+    }
+    rc = ehem_key_list_all(ctx, 0, &page);
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "keys list");
-        return hem_tool_auth_exit(rc, err, HEM_KEYS_RUNTIME);
+        return hem_tool_fail_exit(ctx, rc, err, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
 
     n = page->listed;
@@ -501,7 +710,7 @@ int hem_keys_rm_run(ehem_ctx *ctx, const hem_keys_rm_opts *o)
      * Under --all, protected keys are silently excluded. */
     for (i = 0; i < n; i++) {
         const ehem_key_entry *e = &page->entries[i];
-        bool prot = hem_key_is_protected(e->label);
+        bool prot = hem_key_entry_is_protected(e);
         if (o->all) {
             if (!prot) {
                 regular[nreg++] = e;
@@ -598,6 +807,9 @@ int hem_keys_rm_run(ehem_ctx *ctx, const hem_keys_rm_opts *o)
                         e->kid, (e->label != NULL) ? e->label : "");
             } else {
                 reg_fail++;
+                if (first_fail == EHEM_OK) {
+                    first_fail = rc;
+                }
                 fprintf(err, "FAILED  %s  '%s': %s\n",
                         e->kid, (e->label != NULL) ? e->label : "",
                         ehem_rc_str(rc));
@@ -620,6 +832,9 @@ int hem_keys_rm_run(ehem_ctx *ctx, const hem_keys_rm_opts *o)
                     e->kid, (e->label != NULL) ? e->label : "");
         } else {
             prot_fail++;
+            if (first_fail == EHEM_OK) {
+                first_fail = rc;
+            }
             fprintf(err, "FAILED  PROTECTED %s  '%s': %s\n",
                     e->kid, (e->label != NULL) ? e->label : "", ehem_rc_str(rc));
         }
@@ -629,8 +844,16 @@ int hem_keys_rm_run(ehem_ctx *ctx, const hem_keys_rm_opts *o)
             (unsigned long)(nreg - reg_fail + nexact - prot_fail - prot_skip),
             (unsigned long)(reg_fail + prot_fail),
             (unsigned long)prot_skip);
+    if (nreg - reg_fail + nexact - prot_fail - prot_skip > 0) {
+        /* Firmware 1.3.x overwrites a deleted key at once but reuses its
+         * space only after a key-storage reclaim. */
+        fprintf(out, "note: the space of deleted keys is reused only after a "
+                     "key-storage reclaim (hem-tool defrag)\n");
+    }
     if (reg_fail > 0 || prot_fail > 0) {
-        exit_code = HEM_KEYS_RUNTIME;
+        /* The first failure decides the code: a device state refusal is 16,
+         * a mobile timeout / rejection 13 / 14 (REQ-TOOL-032 / 018). */
+        exit_code = hem_tool_auth_exit(first_fail, err, HEM_KEYS_RUNTIME);
     }
 
 cleanup:
@@ -646,17 +869,22 @@ cleanup:
 /* -------------------------------------------------------------------------- */
 
 /* Per-key protected prompt for UPDATE: only the literal "YES" proceeds. */
-static bool confirm_protected_update(FILE *in, FILE *out,
-                                     const ehem_key_entry *e,
+static bool confirm_protected_update(FILE *in, FILE *out, const char *kid,
+                                     const ehem_key_details *d,
                                      const char *new_label)
 {
     char line[64];
     fprintf(out,
-            "\nABOUT TO RENAME PROTECTED DEVICE KEY:\n"
-            "  kid:       %s\n  label:     '%s'\n  new label: '%s'\n"
+            "\nABOUT TO CHANGE A PROTECTED DEVICE KEY:\n"
+            "  kid:       %s\n  label:     '%s'\n  type:      %s\n",
+            kid, (d->label != NULL) ? d->label : "",
+            (d->type != NULL) ? d->type : "");
+    if (new_label != NULL) {
+        fprintf(out, "  new label: '%s'\n", new_label);
+    }
+    fprintf(out,
             "Renaming can remove the protection this key's label provides.\n"
-            "type 'YES' (uppercase) to confirm, anything else skips: ",
-            e->kid, (e->label != NULL) ? e->label : "", new_label);
+            "type 'YES' (uppercase) to confirm, anything else skips: ");
     fflush(out);
     if (!read_line(in, line, sizeof line)) {
         return false;                    /* EOF → skip */
@@ -669,86 +897,119 @@ int hem_keys_update_run(ehem_ctx *ctx, const hem_keys_update_opts *o)
     FILE *out = (o->out != NULL) ? o->out : stdout;
     FILE *err = (o->err != NULL) ? o->err : stderr;
     FILE *in  = (o->in  != NULL) ? o->in  : stdin;
-    ehem_key_page *page = NULL;
-    const ehem_key_entry *e = NULL;
+    ehem_key_details *d = NULL;
     const uint8_t *descr = NULL;
     size_t descr_len = 0;
-    size_t i;
+    ehem_key_descr_op descr_op = EHEM_KEY_DESCR_KEEP;
+    char set[96];
+    int pret;
     ehem_rc rc;
 
     if (o->kid == NULL || !hem_tool_kid_ok(o->kid)) {
         fprintf(err, "error: keys update needs a 32-hex-char KID\n");
         return HEM_KEYS_USAGE;
     }
-    if (o->label == NULL || o->label[0] == '\0') {
-        fprintf(err, "error: keys update needs --label (the firmware rejects "
-                     "a label-less update)\n");
+    if (o->label == NULL && o->descr == NULL) {
+        fprintf(err, "error: keys update needs --label and / or --descr "
+                     "(--descr \"\" removes the descr)\n");
+        return HEM_KEYS_USAGE;
+    }
+    if (o->label != NULL && o->label[0] == '\0') {
+        fprintf(err, "error: --label cannot be empty (a label cannot be "
+                     "removed)\n");
+        return HEM_KEYS_USAGE;
+    }
+    if (!fields_ok(o->label, (o->descr != NULL && o->descr[0] != '\0')
+                                 ? o->descr : NULL, err)) {
         return HEM_KEYS_USAGE;
     }
 
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_KEYS_USAGE : HEM_KEYS_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
+    }
+    /* implements: REQ-TOOL-033 - the get and the update on ONE acquisition
+     * (the KID is checked above: 32 hex characters). */
+    snprintf(set, sizeof set, "keymgmt:use:%s keymgmt:upd", o->kid);
+    pret = hem_tool_prefetch(ctx, set, err, HEM_KEYS_RUNTIME);
+    if (pret != 0) {
+        return pret;
     }
 
-    /* The CURRENT label decides the protected classification, and carries the
-     * stored descr the tool preserves when --descr is omitted. */
-    rc = ehem_key_list_all(ctx, &page);
-    if (rc != EHEM_OK) {
-        report(err, ctx, rc, "keys list");
-        return hem_tool_auth_exit(rc, err, HEM_KEYS_RUNTIME);
-    }
-    for (i = 0; i < page->listed; i++) {
-        if (strcmp(page->entries[i].kid, o->kid) == 0) {
-            e = &page->entries[i];
-            break;
-        }
-    }
-    if (e == NULL) {
+    /* implements: REQ-TOOL-011 - one record read: its label, type and descr
+     * decide (the classifier of REQ-TOOL-005). */
+    rc = ehem_key_get(ctx, o->kid, &d);
+    if (rc == EHEM_ERR_NOT_FOUND) {
         fprintf(err, "error: no key with kid %s on the device\n", o->kid);
-        ehem_key_page_free(page);
         return HEM_KEYS_RUNTIME;
     }
+    if (rc != EHEM_OK) {
+        report(err, ctx, rc, "keys update (read)");
+        return hem_tool_fail_exit(ctx, rc, err, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
+    }
 
-    if (hem_key_is_protected(e->label)) {
+    /* Read-only records: withheld - the device would refuse with 409. */
+    if (hem_key_type_is_system(d->type)) {
+        ehem_key_details_free(d);
+        return hem_tool_state_refusal(err, "read-only system record (its "
+                                           "label and descr cannot change)");
+    }
+    if (o->descr != NULL && hem_key_descr_is_pairing(d->descr, d->descr_len)) {
+        ehem_key_details_free(d);
+        return hem_tool_state_refusal(err, "a pairing's descr is read-only; "
+                                           "unpair with hem-tool keys rm");
+    }
+
+    if (hem_key_is_protected(d->label, d->type, d->descr, d->descr_len)) {
         /* --yes deliberately ignored: same ritual as keys rm. */
-        if (!confirm_protected_update(in, out, e, o->label)) {
-            fprintf(out, "skipped protected key %s ('%s')\n", e->kid,
-                    (e->label != NULL) ? e->label : "");
-            ehem_key_page_free(page);
+        if (!confirm_protected_update(in, out, o->kid, d, o->label)) {
+            fprintf(out, "skipped protected key %s ('%s')\n", o->kid,
+                    (d->label != NULL) ? d->label : "");
+            ehem_key_details_free(d);
             return HEM_KEYS_OK;
         }
-    } else if (hem_key_is_protected(o->label)) {
+    } else if (o->label != NULL && hem_key_label_is_protected(o->label)) {
         fprintf(err, "warning: the new label classifies this key as "
                      "PROTECTED for later bulk operations (REQ-TOOL-005)\n");
     }
+    ehem_key_details_free(d);
+    d = NULL;
 
+    /* Firmware 1.3.x updates field by field: no --descr keeps the stored
+     * one (nothing sent), --descr "" removes it, anything else replaces it. */
     if (o->descr != NULL) {
-        /* --descr "" explicitly clears (sends no descr → firmware wipes). */
         if (o->descr[0] != '\0') {
+            descr_op = EHEM_KEY_DESCR_SET;
             descr = (const uint8_t *)o->descr;
             descr_len = strlen(o->descr);
+        } else {
+            descr_op = EHEM_KEY_DESCR_REMOVE;
         }
-    } else if (e->descr != NULL && e->descr_len > 0) {
-        /* Preserve: the firmware rewrites the whole record, so an omitted
-         * descr would CLEAR the stored one (REQ-KEY-007) — re-send it. */
-        descr = e->descr;
-        descr_len = e->descr_len;
-        fprintf(err, "note: preserving the stored descr (%lu bytes); pass "
-                     "--descr \"\" to clear it\n", (unsigned long)descr_len);
     }
 
-    rc = ehem_key_update(ctx, o->kid, o->label, descr, descr_len);
-    ehem_key_page_free(page);
-    e = NULL;
-    if (rc == EHEM_ERR_ARG) {
-        report(err, ctx, rc, "keys update");
-        return HEM_KEYS_USAGE;
+    rc = ehem_key_update(ctx, o->kid, o->label, descr_op, descr, descr_len);
+    if (rc == EHEM_ERR_NOT_FOUND) {
+        fprintf(err, "error: no key with kid %s on the device\n", o->kid);
+        return HEM_KEYS_RUNTIME;
     }
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "keys update");
-        return hem_tool_auth_exit(rc, err, HEM_KEYS_RUNTIME);
+        return hem_tool_fail_exit(ctx, rc, err, HEM_KEYS_USAGE, HEM_KEYS_RUNTIME);
     }
-    fprintf(out, "updated %s: label '%s'\n", o->kid, o->label);
+    fprintf(err, "updated %s:%s%s%s%s\n", o->kid,
+            o->label != NULL ? " label '" : "",
+            o->label != NULL ? o->label : "",
+            o->label != NULL ? "'" : "",
+            descr_op == EHEM_KEY_DESCR_SET ? " descr set"
+            : descr_op == EHEM_KEY_DESCR_REMOVE ? " descr removed" : "");
+    fprintf(err, "note: firmware 1.3.x lists an updated key at the end of "
+                 "keys list\n");
     return HEM_KEYS_OK;
 }

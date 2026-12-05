@@ -3,7 +3,8 @@
  * ONE table behind `keys gen -h` (the list, grouped by purpose) and
  * `keys types [TYPE]` (one block per family group, or one entry).
  *
- * implements: REQ-TOOL-027
+ * implements: REQ-TOOL-027 (rev 4: the 24 types of firmware 1.3.x, exact
+ *             raw signature sizes, the modes each type takes)
  *
  * The table holds only what the SDK cannot tell: the type string, the family
  * it must classify to, and the purpose group. Sizes and signability are read
@@ -25,7 +26,8 @@ typedef enum {
     HEM_KT_EDWARDS,       /* Ed25519 / Ed448: sign (EdDSA) */
     HEM_KT_MONTGOMERY,    /* X25519 / X448: key agreement */
     HEM_KT_AES,           /* encrypt / wrap */
-    HEM_KT_HMAC,          /* MAC */
+    HEM_KT_HMAC,          /* MAC / KDF */
+    HEM_KT_OTP,           /* the OTP seed (SHA1): otp code / verify only */
     HEM_KT_MLKEM,         /* post-quantum KEM */
     HEM_KT_MLDSA,         /* post-quantum signature */
     HEM_KT_GROUP_COUNT
@@ -35,9 +37,12 @@ typedef struct {
     const char       *name;     /* the device type string, verbatim */
     ehem_key_family   family;   /* what ehem_key_type_parse(name) yields */
     hem_keytype_group group;
+    unsigned          modes;    /* the OPTIONAL modes the type takes beyond
+                                 * its group's (EHEM_KEY_MODE_ECDH_RAW,
+                                 * EHEM_KEY_MODE_HPKE) - firmware 1.3.x */
 } hem_keytype;
 
-/* The 23 types fw v1.2.2 creates (REQ-TEST-004), in listing order. */
+/* The 24 types firmware 1.3.x creates (REQ-TEST-004), in listing order. */
 const hem_keytype *hem_keytypes(size_t *count);
 
 /* The row whose name equals `name` exactly (types are case-sensitive on the

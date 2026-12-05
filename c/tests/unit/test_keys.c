@@ -4,9 +4,13 @@
  *
  * verifies: REQ-TOOL-004 (keys list: full-repo walk prints every key once with
  *           [PROTECTED] marks + summary; read-only; missing passphrase → exit 2;
- *           auth failure → exit 1), REQ-TOOL-005 (label-only protected
- *           classification: exact TLS labels, near-misses unprotected,
- *           (Android)/(iPhone) any case/position), REQ-TOOL-006 (keys rm:
+ *           auth failure → exit 1), REQ-TOOL-005 (rev 3: a system record
+ *           by its GENERIC_DER / CERT / DER-PKEY type, a pairing by its
+ *           EXTAID descr whatever its label, the legacy labels: exact TLS
+ *           labels, near-misses unprotected, (Android)/(iPhone) any case /
+ *           position), REQ-TOOL-036 (keys list --pubkey), REQ-TOOL-033
+ *           (keys rm: ONE login for keymgmt:list + keymgmt:del),
+ *           REQ-TOOL-006 (keys rm:
  *           partition, --all vs --label-prefix, protected exact/partial guard,
  *           per-key literal-YES prompt, --yes bulk-only, dry-run, exit codes).
  *
@@ -31,7 +35,9 @@
 #include "ejwt.h"
 #include "transport.h"
 #include "fake_transport.h"
+#include "tool_auth.h"
 #include "fixtures/ejwt_login_vector.h"
+#include "scope_claim.h"
 
 #define CHALLENGE_JSON \
     "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
@@ -106,12 +112,52 @@ static void test_classifier_table(void **state)
     };
     size_t i;
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        if (hem_key_is_protected(cases[i].label) != cases[i].protected) {
+        if (hem_key_is_protected(cases[i].label, "ED25519", NULL, 0) !=
+            cases[i].protected) {
             fail_msg("classifier: '%s' expected %s",
                      cases[i].label, cases[i].protected ? "protected" : "unprotected");
         }
     }
-    assert_false(hem_key_is_protected(NULL));
+    assert_false(hem_key_is_protected(NULL, NULL, NULL, 0));
+}
+
+/* verifies: REQ-TOOL-005 rev 3 - the type and descr rules: a system record
+ * is protected whatever its label; a pairing record by its EXTAID descr
+ * (a renamed phone stays protected); an ordinary key with a lookalike descr
+ * is not. */
+static void test_classifier_type_and_descr(void **state)
+{
+    static const uint8_t pairing[] = "EXTAID\x01\x02";
+    static const uint8_t lookalike[] = "extaid-ish";
+    static const uint8_t short_d[] = "EXTAI";
+    ehem_key_entry e;
+    (void)state;
+
+    assert_true(hem_key_is_protected("renamed", "PKEY,GENERIC_DER", NULL, 0));
+    assert_true(hem_key_is_protected("x", "ATT,PKEY,GENERIC_DER", NULL, 0));
+    assert_true(hem_key_is_protected("x", "CERT,GENERIC_DER", NULL, 0));
+    assert_true(hem_key_type_is_system("CERT,GENERIC_DER"));
+    assert_false(hem_key_type_is_system("ECDH,ExDSA,SECP256R1"));
+    assert_false(hem_key_type_is_system(NULL));
+
+    assert_true(hem_key_is_protected("Pixel 9", "ECDH,CURVE25519", pairing,
+                                     sizeof pairing - 1));
+    assert_false(hem_key_is_protected("Pixel 9", "ECDH,CURVE25519", lookalike,
+                                      sizeof lookalike - 1));
+    assert_false(hem_key_descr_is_pairing(short_d, sizeof short_d - 1));
+    assert_true(hem_key_descr_is_pairing((const uint8_t *)HEM_KEY_PAIRING_PREFIX,
+                                         HEM_KEY_PAIRING_PREFIX_LEN));
+
+    memset(&e, 0, sizeof e);
+    e.label = (char *)"plain";
+    e.type = (char *)"ECDH,CURVE25519";
+    e.descr = (uint8_t *)pairing;
+    e.descr_len = sizeof pairing - 1;
+    assert_true(hem_key_entry_is_protected(&e));
+    e.descr = NULL;
+    e.descr_len = 0;
+    assert_false(hem_key_entry_is_protected(&e));
+    assert_false(hem_key_entry_is_protected(NULL));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -123,18 +169,98 @@ typedef struct { const char *kid; const char *label; const char *type; } kspec;
 static void push_key_page(ehem_transport *fake, int total, int offset,
                           const kspec *ks, int n)
 {
-    char buf[2048];
+    /* The firmware 1.3.x list envelope (SDK test_keymgmt.c
+     * test_list_envelope_counters): offset, deleted, invalid, total, listed,
+     * then records with created/updated and the flag-set type. */
+    char buf[4096];
     int off = snprintf(buf, sizeof buf,
-                       "{\"offset\":%d,\"total\":%d,\"listed\":%d,\"list\":[",
+                       "{\"offset\":%d,\"deleted\":0,\"invalid\":0,"
+                       "\"total\":%d,\"listed\":%d,\"list\":[",
                        offset, total, n);
     int i;
     for (i = 0; i < n; i++) {
         off += snprintf(buf + off, sizeof buf - (size_t)off,
-                        "%s{\"kid\":\"%s\",\"label\":\"%s\",\"type\":\"%s\"}",
-                        i == 0 ? "" : ",", ks[i].kid, ks[i].label, ks[i].type);
+                        "%s{\"kid\":\"%s\",\"created\":1794823000,"
+                        "\"updated\":1794823000,\"type\":\"%s\","
+                        "\"label\":\"%s\"}",
+                        i == 0 ? "" : ",", ks[i].kid, ks[i].type, ks[i].label);
     }
     snprintf(buf + off, sizeof buf - (size_t)off, "]}");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, buf), 0);
+}
+
+/* keys list --pubkey (REQ-TOOL-036): the /pubkey form of the walk; each
+ * returned public key printed under its key; the summary counts them; when
+ * the device returns none for keys that could carry one, the policy note.
+ * verifies: REQ-TOOL-036 */
+static void run_list_pubkey(const char *page, char *out, char *err, size_t cap,
+                            ehem_transport **fake_out)
+{
+    ehem_transport *fake = fake_transport_new();
+    FILE *o = tmpfile(), *e = tmpfile();
+    hem_keys_opts ko;
+    ehem_ctx *ctx;
+    size_t n;
+
+    set_now(EJWT_FX_NOW);
+    push_login(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, page), 0);
+    ctx = ctx_with(fake);
+    memset(&ko, 0, sizeof ko);
+    ko.passphrase = EJWT_FX_PASSPHRASE;
+    ko.pubkey = true;
+    ko.out = o;
+    ko.err = e;
+    assert_int_equal(hem_keys_list_run(ctx, &ko), HEM_KEYS_OK);
+    rewind(o);
+    n = fread(out, 1, cap - 1, o);
+    out[n] = '\0';
+    rewind(e);
+    n = fread(err, 1, cap - 1, e);
+    err[n] = '\0';
+    fclose(o);
+    fclose(e);
+    ehem_ctx_destroy(ctx);
+    *fake_out = fake;
+}
+
+static void test_keys_list_pubkey(void **state)
+{
+    char out[2048], err[1024];
+    ehem_transport *fake;
+    (void)state;
+
+    run_list_pubkey(
+        "{\"offset\":0,\"deleted\":0,\"invalid\":1,\"total\":3,\"listed\":3,"
+        "\"list\":["
+        "{\"kid\":\"00000000000000000000000000000001\",\"created\":1,"
+        "\"updated\":1,\"type\":\"ATT,PKEY,ExDSA,ED25519\",\"label\":\"ed\","
+        "\"pubkey\":\"AQID\"},"
+        "{\"kid\":\"00000000000000000000000000000002\",\"created\":1,"
+        "\"updated\":1,\"type\":\"AES256\",\"label\":\"aes\"},"
+        "{\"kid\":\"00000000000000000000000000000003\",\"created\":1,"
+        "\"updated\":1,\"type\":\"CERT,GENERIC_DER\",\"label\":\"TLS Certificate\"}"
+        "]}", out, err, sizeof out, &fake);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/keymgmt/list/0/10/pubkey");
+    assert_non_null(strstr(out, "'ed'  (ATT,PKEY,ExDSA,ED25519)\n"
+                                "      pubkey: AQID\n"));
+    assert_non_null(strstr(out, "3 key(s), 1 protected, 1 with a public key"));
+    assert_null(strstr(err, "pubkey_in_list policy is off"));
+    assert_non_null(strstr(err, "skipped 1 unreadable key record"));
+    fake_transport_free(fake);
+
+    /* The policy is off: no public key for a key that could carry one. */
+    run_list_pubkey(
+        "{\"offset\":0,\"deleted\":0,\"invalid\":0,\"total\":1,\"listed\":1,"
+        "\"list\":["
+        "{\"kid\":\"00000000000000000000000000000001\",\"created\":1,"
+        "\"updated\":1,\"type\":\"ATT,PKEY,ExDSA,ED25519\",\"label\":\"ed\"}"
+        "]}", out, err, sizeof out, &fake);
+    assert_null(strstr(out, "pubkey:"));
+    assert_non_null(strstr(out, "1 key(s), 0 protected, 0 with a public key"));
+    assert_non_null(strstr(err, "init-device --policy pubkey_in_list"));
+    fake_transport_free(fake);
 }
 
 /* Count non-overlapping occurrences of `needle` in `hay`. */
@@ -161,17 +287,17 @@ static void test_keys_list_marks_and_counts(void **state)
         { "00000000000000000000000000000000", "TLS PrivateKey",  "PKEY,GENERIC_DER" },
         { "00000000000000000000000000000001", "TLS Certificate", "CERT,GENERIC_DER" },
         { "00000000000000000000000000000002", "Pixel 8 (Android)", "ECDH,CURVE25519" },
-        { "00000000000000000000000000000003", "it-key-3",  "ED25519" },
-        { "00000000000000000000000000000004", "it-key-4",  "ED25519" },
-        { "00000000000000000000000000000005", "it-key-5",  "ED25519" },
-        { "00000000000000000000000000000006", "it-key-6",  "ED25519" },
-        { "00000000000000000000000000000007", "it-key-7",  "ED25519" },
-        { "00000000000000000000000000000008", "it-key-8",  "ED25519" },
-        { "00000000000000000000000000000009", "it-key-9",  "ED25519" },
+        { "00000000000000000000000000000003", "it-key-3",  "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000004", "it-key-4",  "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000005", "it-key-5",  "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000006", "it-key-6",  "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000007", "it-key-7",  "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000008", "it-key-8",  "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000009", "it-key-9",  "ATT,PKEY,ExDSA,ED25519" },
     };
     const kspec page2[] = {
-        { "00000000000000000000000000000010", "it-key-10", "ED25519" },
-        { "00000000000000000000000000000011", "it-key-11", "ED25519" },
+        { "00000000000000000000000000000010", "it-key-10", "ATT,PKEY,ExDSA,ED25519" },
+        { "00000000000000000000000000000011", "it-key-11", "ATT,PKEY,ExDSA,ED25519" },
     };
 
     ehem_transport *fake = fake_transport_new();
@@ -257,8 +383,7 @@ static void test_keys_list_auth_failure(void **state)
     /* challenge OK, then the token POST is rejected. */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
                                                   CHALLENGE_JSON), 0);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401,
-        "{\"error\":\"bad passphrase\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
 
     ehem_ctx *ctx = ctx_with(fake);
     FILE *errf = tmpfile();
@@ -290,8 +415,8 @@ static void test_keys_list_auth_failure(void **state)
 static const kspec REPO4[] = {
     { KID_TLS_PRIV, "TLS PrivateKey",  "PKEY,GENERIC_DER" },
     { KID_TLS_CERT, "TLS Certificate", "CERT,GENERIC_DER" },
-    { KID_REG_A,    "it-a",            "ED25519" },
-    { KID_REG_B,    "it-b",            "ED25519" },
+    { KID_REG_A,    "it-a",            "ATT,PKEY,ExDSA,ED25519" },
+    { KID_REG_B,    "it-b",            "ATT,PKEY,ExDSA,ED25519" },
 };
 
 static void push_delete_ok(ehem_transport *fake)
@@ -391,9 +516,8 @@ static void test_rm_all_deletes_nonprotected(void **state)
     set_now(EJWT_FX_NOW);
 
     rm_fix f = rm_begin("");
-    push_login(f.fake);                        /* list scope */
+    push_login(f.fake);                        /* list + del: ONE login */
     push_key_page(f.fake, 4, 0, REPO4, 4);
-    push_login(f.fake);                        /* del scope (first delete) */
     push_delete_ok(f.fake);
     push_delete_ok(f.fake);
     f.ctx = ctx_with(f.fake);
@@ -404,6 +528,15 @@ static void test_rm_all_deletes_nonprotected(void **state)
     ko.assume_yes = 1;
 
     assert_int_equal(hem_keys_rm_run(f.ctx, &ko), HEM_KEYS_OK);
+    /* verifies: REQ-TOOL-033 - one login carries both scopes */
+    {
+        char claim[2048];
+        assert_int_equal(count_token_posts(f.fake), 1);
+        scope_claim_of(f.fake, 1, claim, sizeof claim);
+        assert_string_equal(claim, "[\"keymgmt:list\",\"keymgmt:del\"]");
+        slurp(f.out, claim, sizeof claim);
+        assert_non_null(strstr(claim, "hem-tool defrag"));
+    }
     assert_int_equal(count_deletes(f.fake), 2);
     assert_true(was_deleted(f.fake, KID_REG_A));
     assert_true(was_deleted(f.fake, KID_REG_B));
@@ -411,6 +544,79 @@ static void test_rm_all_deletes_nonprotected(void **state)
     assert_false(was_deleted(f.fake, KID_TLS_CERT));
 
     rm_end(&f);
+}
+
+/* REQ-TOOL-005 rev 3: the classifier decides by label, type AND descr. A
+ * repository whose protected records carry ORDINARY labels - an attestation
+ * key (ATT,PKEY,GENERIC_DER), a certificate record (CERT,GENERIC_DER) and a
+ * renamed phone pairing (descr "EXTAID...") - plus two user keys:
+ * `keys list` marks three [PROTECTED] and `keys rm --all --yes` deletes the
+ * two user keys only. verifies: REQ-TOOL-005 */
+#define KID_ATT  "30000000000000000000000000000001"
+#define KID_CERT "30000000000000000000000000000002"
+#define KID_PAIR "30000000000000000000000000000003"
+#define TYPE_DESCR_PAGE \
+    "{\"offset\":0,\"deleted\":0,\"invalid\":0,\"total\":5,\"listed\":5," \
+    "\"list\":[" \
+    "{\"kid\":\"" KID_ATT "\",\"created\":1794823000,\"updated\":1794823000," \
+    "\"type\":\"ATT,PKEY,GENERIC_DER\",\"label\":\"att\"}," \
+    "{\"kid\":\"" KID_CERT "\",\"created\":1794823000,\"updated\":1794823000," \
+    "\"type\":\"CERT,GENERIC_DER\",\"label\":\"web cert\"}," \
+    "{\"kid\":\"" KID_PAIR "\",\"created\":1794823000,\"updated\":1794823000," \
+    "\"type\":\"ECDH,CURVE25519\",\"label\":\"my phone\"," \
+    "\"descr\":\"RVhUQUlEAQI=\"}," \
+    "{\"kid\":\"" KID_REG_A "\",\"created\":1794823000,\"updated\":1794823000," \
+    "\"type\":\"ATT,PKEY,ExDSA,ED25519\",\"label\":\"it-a\"}," \
+    "{\"kid\":\"" KID_REG_B "\",\"created\":1794823000,\"updated\":1794823000," \
+    "\"type\":\"ATT,PKEY,ExDSA,ED25519\",\"label\":\"it-b\"}]}"
+
+static void test_rm_all_type_and_descr_protection(void **state)
+{
+    char buf[4096];
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    /* keys list: three marks, no label among them protected by name. */
+    {
+        rm_fix f = rm_begin("");
+        hem_keys_opts lo;
+        push_login(f.fake);
+        assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 200,
+                                                      TYPE_DESCR_PAGE), 0);
+        f.ctx = ctx_with(f.fake);
+        memset(&lo, 0, sizeof lo);
+        lo.passphrase = EJWT_FX_PASSPHRASE;
+        lo.out = f.out;
+        lo.err = f.errf;
+        assert_int_equal(hem_keys_list_run(f.ctx, &lo), HEM_KEYS_OK);
+        slurp(f.out, buf, sizeof buf);
+        assert_int_equal(count_substr(buf, "[PROTECTED]"), 3);
+        assert_non_null(strstr(buf, "5 key(s), 3 protected"));
+        rm_end(&f);
+    }
+
+    /* keys rm --all --yes: exactly two DELETEs, of the user keys. */
+    {
+        rm_fix f = rm_begin("");
+        hem_keys_rm_opts ko;
+        push_login(f.fake);
+        assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 200,
+                                                      TYPE_DESCR_PAGE), 0);
+        push_delete_ok(f.fake);
+        push_delete_ok(f.fake);
+        f.ctx = ctx_with(f.fake);
+        rm_fill_opts(&ko, &f);
+        ko.all = 1;
+        ko.assume_yes = 1;
+        assert_int_equal(hem_keys_rm_run(f.ctx, &ko), HEM_KEYS_OK);
+        assert_int_equal(count_deletes(f.fake), 2);
+        assert_true(was_deleted(f.fake, KID_REG_A));
+        assert_true(was_deleted(f.fake, KID_REG_B));
+        assert_false(was_deleted(f.fake, KID_ATT));
+        assert_false(was_deleted(f.fake, KID_CERT));
+        assert_false(was_deleted(f.fake, KID_PAIR));
+        rm_end(&f);
+    }
 }
 
 /* --all --dry-run: reports, deletes nothing, exit 0. */
@@ -504,12 +710,11 @@ static void test_rm_prefix_partial_protected_skipped(void **state)
 
     static const kspec repo[] = {
         { KID_TLS_PRIV, "TLS PrivateKey", "PKEY,GENERIC_DER" },  /* protected */
-        { KID_REG_A,    "TLS-mykey",      "ED25519" },           /* regular, same prefix */
+        { KID_REG_A,    "TLS-mykey",      "ATT,PKEY,ExDSA,ED25519" },           /* regular, same prefix */
     };
     rm_fix f = rm_begin("");
     push_login(f.fake);
     push_key_page(f.fake, 2, 0, repo, 2);
-    push_login(f.fake);                        /* del scope */
     push_delete_ok(f.fake);                    /* only the regular one */
     f.ctx = ctx_with(f.fake);
 
@@ -546,7 +751,6 @@ static void test_rm_protected_exact_yes_deletes(void **state)
     rm_fix f = rm_begin("YES\n");
     push_login(f.fake);
     push_key_page(f.fake, 1, 0, repo, 1);
-    push_login(f.fake);                        /* del scope */
     push_delete_ok(f.fake);
     f.ctx = ctx_with(f.fake);
 
@@ -607,13 +811,12 @@ static void test_rm_yes_skips_bulk_not_protected(void **state)
     set_now(EJWT_FX_NOW);
 
     static const kspec repo[] = {
-        { KID_REG_A,    "it-reg",         "ED25519" },
+        { KID_REG_A,    "it-reg",         "ATT,PKEY,ExDSA,ED25519" },
         { KID_TLS_PRIV, "TLS PrivateKey", "PKEY,GENERIC_DER" },
     };
     rm_fix f = rm_begin("n\n");                /* answers the protected prompt */
     push_login(f.fake);
     push_key_page(f.fake, 2, 0, repo, 2);
-    push_login(f.fake);                        /* del scope (regular delete) */
     push_delete_ok(f.fake);                    /* it-reg */
     f.ctx = ctx_with(f.fake);
 
@@ -645,9 +848,9 @@ static void test_rm_delete_failure_continues(void **state)
     rm_fix f = rm_begin("");
     push_login(f.fake);
     push_key_page(f.fake, 4, 0, REPO4, 4);     /* regulars: it-a, it-b */
-    push_login(f.fake);                        /* del scope */
-    assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 500,
-        "{\"error\":\"boom\"}"), 0);           /* it-a delete FAILS */
+    assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 406,
+        NULL), 0);                             /* it-a delete FAILS (1.3.x: a
+                                                * storage failure, empty body) */
     push_delete_ok(f.fake);                    /* it-b delete OK */
     f.ctx = ctx_with(f.fake);
 
@@ -663,6 +866,77 @@ static void test_rm_delete_failure_continues(void **state)
     char buf[2048];
     slurp(f.out, buf, sizeof buf);
     assert_non_null(strstr(buf, "done: 1 deleted, 1 failed"));
+
+    rm_end(&f);
+}
+
+/* Firmware 1.3.x delete refusals: 404 (the key went away since the
+ * listing → EHEM_ERR_NOT_FOUND) and 409 (busy / storage not ready →
+ * EHEM_ERR_STATE) are both named; the FIRST failure decides the exit - here
+ * the 404: exit 1 (the 409-first order is test_rm_delete_409_first). */
+static void test_rm_delete_404_409(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    rm_fix f = rm_begin("");
+    push_login(f.fake);
+    push_key_page(f.fake, 4, 0, REPO4, 4);     /* regulars: it-a, it-b */
+    assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 404,
+        NULL), 0);
+    assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 409,
+        NULL), 0);
+    f.ctx = ctx_with(f.fake);
+
+    hem_keys_rm_opts ko;
+    rm_fill_opts(&ko, &f);
+    ko.all = 1;
+    ko.assume_yes = 1;
+
+    assert_int_equal(hem_keys_rm_run(f.ctx, &ko), HEM_KEYS_RUNTIME);
+    assert_int_equal(count_deletes(f.fake), 2);
+
+    char buf[2048];
+    slurp(f.out, buf, sizeof buf);
+    assert_non_null(strstr(buf, "done: 0 deleted, 2 failed"));
+    slurp(f.errf, buf, sizeof buf);
+    assert_non_null(strstr(buf, "EHEM_ERR_NOT_FOUND"));
+    assert_non_null(strstr(buf, "EHEM_ERR_STATE"));
+
+    rm_end(&f);
+}
+
+/* The first failed delete is a 409 (busy / storage not ready): the run
+ * goes on, then exits with the device-state code 16.
+ * verifies: REQ-TOOL-032 (keys rm: a delete's 409 → 16) */
+static void test_rm_delete_409_first(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    rm_fix f = rm_begin("");
+    push_login(f.fake);
+    push_key_page(f.fake, 4, 0, REPO4, 4);     /* regulars: it-a, it-b */
+    assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 409,
+        NULL), 0);
+    assert_int_equal(fake_transport_push_response(f.fake, EHEM_OK, 200,
+        "{}"), 0);
+    f.ctx = ctx_with(f.fake);
+
+    hem_keys_rm_opts ko;
+    rm_fill_opts(&ko, &f);
+    ko.all = 1;
+    ko.assume_yes = 1;
+
+    assert_int_equal(hem_keys_rm_run(f.ctx, &ko), HEM_TOOL_EXIT_STATE);
+    assert_int_equal(count_deletes(f.fake), 2);
+
+    char buf[2048];
+    slurp(f.out, buf, sizeof buf);
+    assert_non_null(strstr(buf, "done: 1 deleted, 1 failed"));
+    slurp(f.errf, buf, sizeof buf);
+    assert_non_null(strstr(buf, "EHEM_ERR_STATE"));
+    assert_non_null(strstr(buf, "hem-tool status"));
 
     rm_end(&f);
 }
@@ -692,10 +966,13 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_classifier_table),
+        cmocka_unit_test(test_classifier_type_and_descr),
+        cmocka_unit_test(test_keys_list_pubkey),
         cmocka_unit_test(test_keys_list_marks_and_counts),
         cmocka_unit_test(test_keys_list_no_passphrase),
         cmocka_unit_test(test_keys_list_auth_failure),
         cmocka_unit_test(test_rm_all_deletes_nonprotected),
+        cmocka_unit_test(test_rm_all_type_and_descr_protection),
         cmocka_unit_test(test_rm_dry_run),
         cmocka_unit_test(test_rm_no_selection),
         cmocka_unit_test(test_rm_mutually_exclusive),
@@ -705,6 +982,8 @@ int main(void)
         cmocka_unit_test(test_rm_protected_exact_declined),
         cmocka_unit_test(test_rm_yes_skips_bulk_not_protected),
         cmocka_unit_test(test_rm_delete_failure_continues),
+        cmocka_unit_test(test_rm_delete_404_409),
+        cmocka_unit_test(test_rm_delete_409_first),
         cmocka_unit_test(test_rm_bulk_declined_aborts),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

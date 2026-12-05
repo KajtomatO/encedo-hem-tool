@@ -21,7 +21,7 @@
  */
 #define HEM_TOOL_EXIT_INIT 12
 
-/* The tool's own version, "1.3.0" — project(VERSION) of c/CMakeLists.txt
+/* The tool's own version, "2.0.0" — project(VERSION) of c/CMakeLists.txt
  * (HEM_TOOL_VERSION_STRING); the SDK's is ehem_version(). */
 const char *hem_tool_version(void);
 

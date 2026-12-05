@@ -45,6 +45,26 @@ else
 fi
 PIN="$(sed -n -E 's/^set\(HEM_TOOL_SDK_VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\).*/\1/p' cmake/sdk-version.cmake)"
 [ -n "$PIN" ] || fail "cannot read HEM_TOOL_SDK_VERSION from cmake/sdk-version.cmake"
+# The SDK release label (X.Y.Z or X.Y.Z-rcN; an rc builds as X.Y.Z, so only
+# the label tells them apart). A final hem-tool release never ships on an SDK
+# release candidate.
+SDK_LABEL="$(sed -n -E 's/^set\(HEM_TOOL_SDK_TAG[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)\).*/\1/p' cmake/sdk-version.cmake)"
+[ -n "$SDK_LABEL" ] || fail "cannot read HEM_TOOL_SDK_TAG from cmake/sdk-version.cmake"
+[ "${SDK_LABEL%-rc*}" = "$PIN" ] || fail "HEM_TOOL_SDK_TAG $SDK_LABEL is not $PIN or $PIN-rcN"
+if [ "${RELEASE_TAG:-}" = "c-v$VERSION" ] && [ "$SDK_LABEL" != "$PIN" ]; then
+  fail "the final release $RELEASE_TAG cannot ship on the SDK release candidate $SDK_LABEL - pin the final SDK $PIN first"
+fi
+case "$PKG" in
+  */encedo-hem-"$SDK_LABEL"-"$OS"-x86_64) ;;
+  *) echo "package.sh: WARNING: $PKG is not named for the SDK label $SDK_LABEL" ;;
+esac
+# The package's own README names its release on line 1 - the one place that
+# tells an rc package from the final one (both build as $PIN): a leftover rc
+# package must not pass for the final SDK.
+[ -f "$PKG/README.txt" ] || fail "$PKG has no README.txt naming its SDK release"
+head -n1 "$PKG/README.txt" | tr -d '\r' \
+  | grep -q "^Encedo HEM C SDK ${SDK_LABEL} (${OS}, x86_64) - the static library" \
+  || fail "$PKG is not the SDK release $SDK_LABEL ($OS static): README.txt says '$(head -n1 "$PKG/README.txt" | tr -d '\r')'"
 SDK_VERSION="$(sed -n -E 's/^set\(PACKAGE_VERSION[[:space:]]+"([0-9]+\.[0-9]+\.[0-9]+)"\).*/\1/p' "$PKG/lib/cmake/encedo-hem/encedo-hem-config-version.cmake" | head -1)"
 [ -n "$SDK_VERSION" ] || fail "$PKG holds no encedo-hem package (no config-version file)"
 [ "$SDK_VERSION" = "$PIN" ] || fail "the SDK package is $SDK_VERSION but cmake/sdk-version.cmake pins $PIN"
@@ -53,7 +73,7 @@ export PKG_CONFIG_PATH="$PKG/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 OPENSSL_VERSION="$(pkg-config --modversion libcrypto)"
 CURL_VERSION="$(pkg-config --modversion libcurl)"
 NAME="hem-tool-${LABEL}-${OS}-x86_64"
-echo "hem-tool $LABEL ($SRC_REF) on encedo-hem $SDK_VERSION, OpenSSL $OPENSSL_VERSION, libcurl $CURL_VERSION"
+echo "hem-tool $LABEL ($SRC_REF) on encedo-hem $SDK_VERSION (release $SDK_LABEL), OpenSSL $OPENSSL_VERSION, libcurl $CURL_VERSION"
 
 EXTRA=()
 if [ "$OS" = "windows" ]; then
@@ -143,20 +163,24 @@ fi
 cat > "$STAGE/README.txt" <<EOF
 hem-tool ${LABEL} (${OS}, x86_64) - the Encedo HEM device CLI as one file.
 
-Built on the Encedo HEM C SDK ${SDK_VERSION}. The SDK, OpenSSL ${OPENSSL_VERSION}
+Built on the Encedo HEM C SDK ${SDK_LABEL}. The SDK, OpenSSL ${OPENSSL_VERSION}
 (the crypto library and libcurl's TLS backend) and libcurl ${CURL_VERSION}
 (HTTP/HTTPS only) are linked INTO hem-tool: it needs ${NEEDS}
 
 ${TRUST}
 ${CONF}
 
+Devices: HEM firmware 1.3.x. hem-tool refuses a device on an older firmware
+with one message (exit 15); for firmware 1.2.x use hem-tool 1.3.0.
+
 Usage: hem-tool help            (commands grouped by what they need)
        hem-tool help <command>  (per-command options)
        hem-tool --version       (the tool, the SDK, the libraries built against and running)
 Device URL via --url or EHEM_URL (default https://my.ence.do); passphrase via
-EHEM_PASSPHRASE (--passphrase is deprecated: it stays in the shell history and
-shows in the process list; it will be removed). Verify downloads against
-SHA256SUMS:
+EHEM_PASSPHRASE, else hem-tool asks for it on the terminal (hidden), or
+--mobile. --passphrase, --master-words and --master-secret-hex were removed in
+2.0.0 (exit 2): a secret on the command line stays in the shell history and
+shows in the process list. Verify downloads against SHA256SUMS:
   sha256sum -c SHA256SUMS      (Linux)
   CertUtil -hashfile <file> SHA256   (Windows)
 
@@ -164,7 +188,7 @@ Licenses: see LICENSES/ - hem-tool and the Encedo HEM C SDK are MIT; OpenSSL
 (Apache License 2.0), libcurl (curl license), cJSON (MIT), the BIP39 wordlist
 (MIT) and qrcodegen (MIT) are compiled in. Source:
 https://github.com/KajtomatO/encedo-hem-tool (${SRC_REF}); the SDK package is
-https://github.com/KajtomatO/encedo-hem-c-api release v${SDK_VERSION}.
+https://github.com/KajtomatO/encedo-hem-c-api release v${SDK_LABEL}.
 EOF
 if [ "$OS" = "windows" ]; then
   cat >> "$STAGE/README.txt" <<'EOF'

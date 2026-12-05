@@ -5,7 +5,12 @@
  * verifies: REQ-TOOL-015 (skip-if-healthy exit 0 + --force override; the full
  *           downed-device sequence status → check-in → login → recovery →
  *           reboot → poll until https:true, exit 0; no-bundle → exit 3; poll
- *           exhaustion → exit 4; missing passphrase → exit 2)
+ *           exhaustion → exit 4; missing passphrase → exit 2; firmware
+ *           1.3.x: the leading status probe always runs [also under
+ *           --force] and a disk format still running after an init
+ *           [`format` not "done"] is waited out before the check-in, or
+ *           exit 1 with nothing sent when it never finishes; replies are
+ *           1.3.x shapes)
  *
  * hem-tool-core code (recover.c) uses ONLY the public API; the auth exchange
  * is driven with the internal clock/KDF seams like the other tool tests.
@@ -24,6 +29,7 @@
 #include "ehem/auth.h"
 #include "ehem/system.h"     /* EHEM_DEFAULT_REGISTER_URL */
 #include "recover.h"
+#include "tool_auth.h"   /* HEM_TOOL_EXIT_STATE */
 #include "proto_auth.h"
 #include "ejwt.h"
 #include "transport.h"
@@ -37,12 +43,19 @@
 /* Device check-in legs (leg1 device / leg2 cloud / leg3 device). */
 static const char CI_CHALLENGE[] = "{\"check\":\"BLOB\"}";
 static const char CI_VERIFIED[]  = "{\"checked\":\"CLOUD\"}";
-static const char CI_OK[]        = "{\"status\":\"ok\",\"newcrt\":\"\"}";
+static const char CI_OK[]        = "{\"status\":\"OK\"}";
 
+/* Firmware 1.3.x status replies (SDK test_init.c shapes). */
 static const char STATUS_HTTPS_OFF[] =
-    "{\"ctx\":0,\"fls_state\":0,\"uptime\":9,\"temp\":35,\"https\":false}";
+    "{\"ctx\":0,\"uptime\":9,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
+    "\"https\":false,\"format\":\"done\"}";
 static const char STATUS_HTTPS_ON[] =
-    "{\"ctx\":0,\"fls_state\":0,\"uptime\":9,\"temp\":35,\"https\":true}";
+    "{\"ctx\":0,\"uptime\":9,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
+    "\"https\":true}";
+/* A PPA right after an init: the disk format still runs. */
+static const char STATUS_FORMATTING[] =
+    "{\"ctx\":0,\"uptime\":9,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
+    "\"https\":false,\"format\":\"status3\"}";
 
 #define FAST_KDF_ITERS 1000
 
@@ -95,7 +108,8 @@ static void push_recovery_core(ehem_transport *fake)
     push(fake, 200, CI_OK);
     push_login(fake, "rc");
     push(fake, 200, "{\"crt\":\"x\",\"genuine\":\"g\"}");   /* attestation */
-    push(fake, 200, "{\"crt\":\"Q1JU\",\"key\":\"K.C\",\"emp\":\"AAA\"}"); /* cloud */
+    push(fake, 200, "{\"emp\":\"AAA\",\"key\":\"K.C\",\"crt\":\"Q1JU\","
+                    "\"ip\":\"1.2.3.4\"}");                         /* cloud */
     push(fake, 200, "{\"updated\":true,\"reboot_required\":true}");        /* install */
 }
 
@@ -144,7 +158,9 @@ static void test_force_overrides_skip(void **state)
     set_now(EJWT_FX_NOW);
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    /* No initial status probe when --force (it is skipped). */
+    /* The status probe still runs under --force (the disk-format check),
+     * but its https:true no longer skips. */
+    push(fake, 200, STATUS_HTTPS_ON);
     push_recovery_core(fake);
     push(fake, 200, NULL);                /* reboot: empty 200 */
     push(fake, 200, STATUS_HTTPS_ON);     /* post-reboot poll → back with HTTPS */
@@ -153,12 +169,14 @@ static void test_force_overrides_skip(void **state)
     hem_recover_opts o = base_opts();
     o.force = 1;
     assert_int_equal(hem_tls_recover_run(ctx, &o), HEM_RECOVER_OK);
-    /* checkin(3) + login(2) + attest(1) + cloud(1) + install(1) + reboot(1)
-     * + poll(1) = 10; no leading status probe. */
-    assert_int_equal((int)fake_transport_request_count(fake), 10);
-    assert_string_equal(fake_transport_request(fake, 8)->path,
-                        "/api/system/reboot");
+    /* probe(1) + checkin(3) + login(2) + attest(1) + cloud(1) + install(1)
+     * + reboot(1) + poll(1) = 11. */
+    assert_int_equal((int)fake_transport_request_count(fake), 11);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/system/status");
     assert_string_equal(fake_transport_request(fake, 9)->path,
+                        "/api/system/reboot");
+    assert_string_equal(fake_transport_request(fake, 10)->path,
                         "/api/system/status");
     end_opts(&o);
     ehem_ctx_destroy(ctx);
@@ -239,6 +257,67 @@ static void test_poll_exhaustion(void **state)
     fake_transport_free(fake);
 }
 
+/* Right after an init the PPA formats its disks (status `format` not
+ * "done"; every other request 409): tls-recover waits for "done", then runs
+ * the ceremony. A probe that fails meanwhile does not end the wait. A format
+ * that never finishes → exit 1 with no check-in sent. */
+static void test_format_wait(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push(fake, 200, STATUS_FORMATTING);   /* initial probe */
+    push(fake, 200, STATUS_FORMATTING);   /* wait 1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_ERR_UNREACHABLE,
+                                                  0, NULL), 0);   /* wait 2 */
+    push(fake, 200, STATUS_HTTPS_OFF);    /* wait 3: format done */
+    push_recovery_core(fake);
+    push(fake, 200, NULL);                /* reboot */
+    push(fake, 200, STATUS_HTTPS_ON);
+
+    ehem_ctx *ctx = ctx_with(fake);
+    hem_recover_opts o = base_opts();
+    char buf[1024];
+    size_t n;
+    assert_int_equal(hem_tls_recover_run(ctx, &o), HEM_RECOVER_OK);
+    /* 4 status + checkin 3 + login 2 + attest + cloud + install + reboot +
+     * poll = 14; the check-in starts only after "done". */
+    assert_int_equal((int)fake_transport_request_count(fake), 14);
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/system/status");
+    assert_string_equal(fake_transport_request(fake, 4)->path,
+                        "/api/system/checkin");
+    rewind(o.out);
+    n = fread(buf, 1, sizeof buf - 1, o.out);
+    buf[n] = '\0';
+    assert_non_null(strstr(buf, "formats its disks"));
+    assert_non_null(strstr(buf, "disk format done"));
+    end_opts(&o);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* Never finishes within poll_attempts (5) → the request is withheld:
+     * exit 16, no check-in (verifies: REQ-TOOL-032). */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    for (int i = 0; i < 6; i++) {
+        push(fake, 200, STATUS_FORMATTING);
+    }
+    ctx = ctx_with(fake);
+    o = base_opts();
+    assert_int_equal(hem_tls_recover_run(ctx, &o), HEM_TOOL_EXIT_STATE);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    rewind(o.err);
+    n = fread(buf, 1, sizeof buf - 1, o.err);
+    buf[n] = '\0';
+    assert_non_null(strstr(buf, "format did not finish"));
+    assert_non_null(strstr(buf, "see hem-tool status"));
+    end_opts(&o);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 /* Missing passphrase → usage, no traffic. */
 static void test_missing_passphrase(void **state)
 {
@@ -265,6 +344,7 @@ int main(void)
         cmocka_unit_test(test_full_recovery),
         cmocka_unit_test(test_no_bundle),
         cmocka_unit_test(test_poll_exhaustion),
+        cmocka_unit_test(test_format_wait),
         cmocka_unit_test(test_missing_passphrase),
     };
     if (ehem_global_init() != EHEM_OK) {

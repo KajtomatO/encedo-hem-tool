@@ -8,11 +8,54 @@
  *           grouped listing places each command under its class;
  *           registry completeness — a command without a class/synopsis/
  *           summary/details fails here),
- *           REQ-TOOL-020 (per-command help at both family depths shows
- *           only that command's options; the top page shows none of
- *           them and stays one screen; unknown names are refused),
+ *           REQ-TOOL-020 (rev 5: per-command help at both family depths
+ *           shows only that command's options and its own exit codes plus
+ *           the common ones; the top page folds a subcommand family into
+ *           one line per auth group, shows no command option, names the
+ *           common codes 12 / 13-14 / 15 / 16 and stays within 45 lines;
+ *           every family has a summary; unknown names are refused),
  *           REQ-TOOL-024 / REQ-TOOL-025 (the top page's exit-12 note and
- *           the --version usage line, within the 45-line cap)
+ *           the --version usage line, within the 45-line cap),
+ *           REQ-TOOL-039 (every documented option and every shared option
+ *           is accepted by its command; an option the command does not take
+ *           is refused with exit 2 naming the option and the command;
+ *           random --kid gets the "removed in hem-tool 2.0" pointer),
+ *           REQ-TOOL-041..047 (the crypto commands: bearer class; their
+ *           options accepted, a foreign one refused naming it; each page
+ *           documents its options, BYTES and SECRET handling, hpke open's
+ *           exit 3 and xwing decaps' implicit-rejection warning; the top
+ *           page folds hpke / xwing to one line each),
+ *           REQ-TOOL-048..052 / 054 (otp code / verify / derive, defrag
+ *           check / start, config: bearer class; their options accepted, a
+ *           foreign one refused; the pages name the device-clock default,
+ *           --time vs --timeout, the seed origins, the derive recipe with
+ *           encedo-derive:v1:sha1, the append-only storage, the dry run and
+ *           the lock, REBOOTS, the --yes limit, read-only; the exit rows
+ *           3 / 4 and 3 / 4 / 5; the top page folds otp / defrag and lists
+ *           config),
+ *           REQ-TOOL-020 (the final CLI pass: the top page lists every
+ *           family and every top-level command, every command has a page,
+ *           at most 45 lines),
+ *           REQ-TOOL-020 rev 6 / REQ-TOOL-021 rev 6 / REQ-TOOL-039 rev 2
+ *           (--passphrase, --master-words, --master-secret-hex: no row, no
+ *           option of any command; the init page's disk0 default reason),
+ *           REQ-TOOL-020 rev 6 (the compaction rules: sign|verify share one
+ *           line, --cacert FILE | --insecure and --mobile [--timeout SEC]
+ *           fold, one closing line; every shared option still on the page),
+ *           REQ-TOOL-055 .. 058 (verify, ecdh, mac gen / verify: bearer
+ *           class; their options accepted, a foreign one refused; the pages
+ *           name the three --sig / --mac forms, the raw-secret rule, the
+ *           bare-secret HMAC key; the exit-3 rows; the top page lists ecdh
+ *           and folds mac),
+ *           REQ-TOOL-059 .. 066 (cipher encrypt / decrypt / wrap / unwrap,
+ *           attest show / token, keys import: bearer class; their options
+ *           accepted, a foreign one refused; the pages name CBC not
+ *           authenticated, the derivation formulas, the envelope, the
+ *           secret outputs, UNVERIFIED and the verifier checks, the raw
+ *           public-key form and the same-key exit 16; the exit-3 rows of
+ *           decrypt / unwrap; the top page folds cipher / attest and lists
+ *           import in the keys line; the top page is exactly the 45 lines
+ *           of REQ-TOOL-020 rev 6)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -167,6 +210,16 @@ static void test_manual_recovery_section(void **state)
     char *s = render_cmd("cert-install", NULL, 0);
     assert_non_null(strstr(s, "passphrase only"));
     assert_non_null(strstr(s, "Passphrase-ONLY"));
+    /* verifies: REQ-TOOL-020 rev 6 bullet 1 - a login page names the
+     * passphrase sources; an auth-none page (keys types) does not. */
+    assert_non_null(strstr(s, "\npassphrase: EHEM_PASSPHRASE, else a hidden "
+                              "prompt on the terminal\n"));
+    free(s);
+    s = render_cmd("keys", "list", 0);
+    assert_non_null(strstr(s, "\npassphrase: EHEM_PASSPHRASE"));
+    free(s);
+    s = render_cmd("keys", "types", 0);
+    assert_null(strstr(s, "\npassphrase: EHEM_PASSPHRASE"));
     free(s);
 }
 
@@ -182,15 +235,710 @@ static void test_top_page_shape(void **state)
     assert_null(strstr(top, "--wait"));     /* reboot-only */
     assert_null(strstr(top, "--label-prefix"));
     assert_non_null(strstr(top, "--mobile"));  /* shared options ARE here */
-    /* REQ-TOOL-020 rev 2: --passphrase is rendered deprecated, pointing at
-     * the environment variable. */
-    assert_non_null(strstr(top, "--passphrase PW"));
-    assert_non_null(strstr(top, "DEPRECATED"));
-    assert_non_null(strstr(top, "set EHEM_PASSPHRASE instead"));
+    /* verifies: REQ-TOOL-020 rev 6 - --passphrase was removed in 2.0.0:
+     * no row; the options header names the passphrase sources. */
+    assert_null(strstr(top, "--passphrase"));
+    assert_null(strstr(top, "DEPRECATED"));
+    assert_non_null(strstr(top, "connection/auth options (every command; "
+                                "passphrase: EHEM_PASSPHRASE or a hidden "
+                                "prompt):"));
     assert_non_null(strstr(top, HEM_TOOL_DEFAULT_URL));
     assert_non_null(strstr(top, "help <command>"));
     assert_non_null(strstr(top, "hem-tool --version"));  /* REQ-TOOL-025 */
-    assert_non_null(strstr(top, "exit 12"));             /* REQ-TOOL-024 */
+    /* REQ-TOOL-024 / 031 / 032 / 018: the common codes above 2. */
+    /* REQ-TOOL-020 rev 6 rule 4: one closing line. */
+    assert_non_null(strstr(top, "\nexit codes: 12 crypto library, 13/14 "
+                                "mobile, 15 firmware < 1.3.0, 16 device "
+                                "state; more: help <command>\n"));
+    assert_non_null(strstr(top, "exit 13 = no answer, 14 = rejected"));
+    /* Rules 2 and 3: the folded shared options; every one still named. */
+    assert_non_null(strstr(top, "\n  --cacert FILE | --insecure  verify TLS"));
+    assert_non_null(strstr(top, "\n  --mobile [--timeout SEC]    push to the "
+                                "paired phone"));
+    assert_non_null(strstr(top, "\n  --url URL          device base URL"));
+    assert_null(strstr(top, "\n  --insecure"));
+    assert_null(strstr(top, "\n  --timeout"));
+    /* Rule 1: sign and verify share one line in the bearer group. */
+    assert_non_null(strstr(top, "\n  sign|verify      sign a message / check "
+                                "a signature with a device key"));
+    assert_null(strstr(top, "\n  sign             "));
+    assert_null(strstr(top, "\n  verify           "));
+    assert_null(strstr(top, "--hkdf"));
+    assert_null(strstr(top, "--peer-pub"));
+    for (p = top; *p != '\0'; p++) {
+        lines += (*p == '\n');
+    }
+    assert_true(lines <= 45);
+    free(top);
+}
+
+/* REQ-TOOL-020 rev 5: a subcommand family is ONE line per auth group (the
+ * family name, then `a|b|c - <family summary>`); a member alone in its group
+ * keeps its full name there (keys types under none, ext pair under
+ * passphrase-only). */
+static void test_top_page_folds_families(void **state)
+{
+    (void)state;
+    char *top = render_top();
+    const char *g1 = strstr(top, "NO credentials");
+    const char *g2 = strstr(top, "passphrase or --mobile:");
+    const char *g3 = strstr(top, "PASSPHRASE (the device demands sub=\"U\")");
+    const char *k, *l, *e, *kt, *ep;
+
+    assert_non_null(g1);
+    assert_non_null(g2);
+    assert_non_null(g3);
+    k  = strstr(top, "\n  keys             list|pub|gen|import|rm|update - ");
+    l  = strstr(top, "\n  logs             list|get|key - ");
+    e  = strstr(top, "\n  ext              list|login - ");
+    kt = strstr(top, "\n  keys types ");
+    ep = strstr(top, "\n  ext pair ");
+    assert_non_null(k);
+    assert_non_null(l);
+    assert_non_null(e);
+    assert_non_null(kt);
+    assert_non_null(ep);
+    assert_true(k > g2 && k < g3);
+    assert_true(l > g2 && l < g3);
+    assert_true(e > g2 && e < g3);
+    assert_true(kt > g1 && kt < g2);
+    assert_true(ep > g3);
+    /* once each; no unfolded member line */
+    assert_null(strstr(k + 1, "\n  keys             "));
+    assert_null(strstr(top, "keys list"));
+    assert_null(strstr(top, "keys rm"));
+    assert_null(strstr(top, "logs get"));
+    assert_null(strstr(top, "ext list"));
+    assert_null(strstr(top, "ext login"));
+    free(top);
+}
+
+/* REQ-TOOL-020 rev 5: every family has a summary and two or more members;
+ * `help <family>` names the summary and lists every member. */
+static void test_families(void **state)
+{
+    (void)state;
+    size_t nf = 0, nc = 0, i, j;
+    const hem_family *fams = hem_registry_families(&nf);
+    const hem_command *cmds = hem_registry_commands(&nc);
+
+    assert_true(nf >= 3);
+    for (i = 0; i < nf; i++) {
+        size_t members = 0;
+        char *page = render_cmd(fams[i].name, NULL, 0);
+        assert_non_null(fams[i].summary);
+        assert_true(fams[i].summary[0] != '\0');
+        assert_non_null(strstr(page, fams[i].summary));
+        for (j = 0; j < nc; j++) {
+            if (cmds[j].family != NULL &&
+                strcmp(cmds[j].family, fams[i].name) == 0) {
+                char line[64];
+                members++;
+                snprintf(line, sizeof line, "  %s %-10s ", cmds[j].family,
+                         cmds[j].name);
+                assert_non_null(strstr(page, line));
+            }
+        }
+        assert_true(members >= 2);
+        free(page);
+    }
+    /* every command's family is in the table */
+    for (j = 0; j < nc; j++) {
+        if (cmds[j].family != NULL) {
+            int found = 0;
+            for (i = 0; i < nf; i++) {
+                found |= strcmp(cmds[j].family, fams[i].name) == 0;
+            }
+            assert_true(found);
+        }
+    }
+}
+
+/* REQ-TOOL-020 rev 5: each page lists the command's own exit codes (the
+ * registry rows; the conformance_sync gate compares them with
+ * conformance/exit-codes.json) and the common ones. */
+static void test_exit_rows(void **state)
+{
+    (void)state;
+    size_t n = 0, i, k;
+    const hem_command *cmds = hem_registry_commands(&n);
+    char *s;
+
+    for (i = 0; i < n; i++) {
+        char *page = render_cmd(cmds[i].family != NULL ? cmds[i].family
+                                                       : cmds[i].name,
+                                cmds[i].family != NULL ? cmds[i].name : NULL, 0);
+        const char *ex = strstr(page, "\nexit codes:\n");
+        assert_non_null(ex);
+        assert_non_null(strstr(ex, "  common: 0 ok, 1 failure, 2 usage, 12 "
+                                   "crypto library, 13/14 mobile,\n"
+                                   "          15 firmware below 1.3.0, 16 "
+                                   "device busy/state\n"));
+        if (cmds[i].exit_count > 0) {
+            assert_non_null(cmds[i].exits);
+        }
+        for (k = 0; k < cmds[i].exit_count; k++) {
+            char row[16];
+            assert_true(cmds[i].exits[k].code >= 2 && cmds[i].exits[k].code <= 11);
+            assert_non_null(cmds[i].exits[k].text);
+            snprintf(row, sizeof row, "\n  %-3d ", cmds[i].exits[k].code);
+            assert_non_null(strstr(ex, row));
+        }
+        free(page);
+    }
+
+    s = render_cmd("init-device", NULL, 0);
+    assert_non_null(strstr(s, "\n  3   the device is already initialised (409"));
+    assert_non_null(strstr(s, "\n  4   "));
+    assert_non_null(strstr(s, "\n  5   "));
+    free(s);
+    s = render_cmd("keys", "list", 0);                 /* the common codes only */
+    assert_non_null(strstr(s, "\nexit codes:\n  common: "));
+    free(s);
+    s = render_cmd("ext", "pair", 0);
+    assert_non_null(strstr(s, "\n  4   the device refused the pairing (409"));
+    free(s);
+}
+
+/* Capture hem_registry_check_options' stderr for one command line. */
+static int check_opts(const char *cmd, const char *sub, const char *opt,
+                      char *buf, size_t cap)
+{
+    FILE *err = tmpfile();
+    const hem_command *c;
+    const char *opts[1];
+    int rc;
+    size_t n;
+
+    assert_non_null(err);
+    c = hem_registry_find(cmd, sub);
+    opts[0] = opt;
+    rc = hem_registry_check_options(c, opts, 1, err);
+    rewind(err);
+    n = fread(buf, 1, cap - 1, err);
+    buf[n] = '\0';
+    fclose(err);
+    return rc;
+}
+
+/* REQ-TOOL-039: the registry's option rows ARE the accepted options. */
+static void test_option_check(void **state)
+{
+    (void)state;
+    static const char *const shared[] = {
+        "--url", "--cacert", "--insecure", "--mobile",
+        "--timeout", "--help", "-h", "--version" };
+    size_t n = 0, i, k;
+    const hem_command *cmds = hem_registry_commands(&n);
+    char buf[512];
+
+    /* Every documented option of every command, and every shared one. */
+    for (i = 0; i < n; i++) {
+        const char *opts[64];
+        size_t no = 0;
+        for (k = 0; k < cmds[i].option_count; k++) {
+            static char names[64][40];
+            size_t len = strcspn(cmds[i].options[k].flag, " ");
+            assert_true(len < sizeof names[0]);
+            memcpy(names[k], cmds[i].options[k].flag, len);
+            names[k][len] = '\0';
+            assert_true(hem_registry_accepts(&cmds[i], names[k]));
+            opts[no++] = names[k];
+        }
+        for (k = 0; k < sizeof shared / sizeof shared[0]; k++) {
+            assert_true(hem_registry_accepts(&cmds[i], shared[k]));
+            opts[no++] = shared[k];
+        }
+        assert_int_equal(hem_registry_check_options(&cmds[i], opts, no, NULL), 0);
+    }
+
+    /* Options a command does not take: exit 2, one line naming both. */
+    assert_int_equal(check_opts("keys", "list", "--wait", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --wait is not an option of 'keys list' - "
+                             "see hem-tool help keys list\n");
+    assert_int_equal(check_opts("status", NULL, "--label", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --label is not an option of 'status' - "
+                             "see hem-tool help status\n");
+    assert_int_equal(check_opts("keys", "types", "--wait", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("sign", NULL, "--out", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("random", NULL, "--hex", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("keys", "pub", "--alg", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("reboot", NULL, "--force", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("keys", "types", "--url", buf, sizeof buf), 0);
+
+    /* Removed: random --kid points at the change (REQ-TOOL-010). */
+    assert_int_equal(check_opts("random", NULL, "--kid", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --kid is not an option of 'random' - "
+                             "removed in hem-tool 2.0: the device random "
+                             "needs no key\n");
+    assert_int_equal(check_opts("keys", "list", "--kid", buf, sizeof buf), 2);
+    assert_null(strstr(buf, "removed"));
+
+    /* init-wizard: init-device's options point at init-device (REQ-TOOL-028). */
+    assert_int_equal(check_opts("init-wizard", NULL, "--user", buf, sizeof buf), 2);
+    assert_non_null(strstr(buf, "use init-device"));
+    assert_int_equal(check_opts("init-wizard", NULL, "--wait", buf, sizeof buf), 2);
+    assert_non_null(strstr(buf, "see hem-tool help init-wizard"));
+
+    /* The core-stage options, each on its own command only (REQ-TOOL-034 /
+     * 035 / 036, REQ-TOOL-008 / 012 / 021 rev). */
+    assert_int_equal(check_opts("keys", "list", "--pubkey", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("keys", "pub", "--pubkey", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("sign", NULL, "--p1363", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("sign", NULL, "--deterministic", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("keys", "gen", "--p1363", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("logs", "key", "--challenge", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("logs", "list", "--challenge", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("init-device", NULL, "--policy", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("init-device", NULL, "--master-file", buf, sizeof buf), 0);
+    /* verifies: REQ-TOOL-039 rev 2 - the removed flags are no option of any
+     * command (main.c refuses them first, naming the replacement). */
+    assert_int_equal(check_opts("init-device", NULL, "--master-words", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("init-device", NULL, "--master-secret-hex", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("keys", "list", "--passphrase", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("wipe-device", NULL, "--factory", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("reboot", NULL, "--factory", buf, sizeof buf), 2);
+    /* verifies: REQ-TOOL-028 rev 7 - the wizard points at init-device */
+    assert_int_equal(check_opts("init-wizard", NULL, "--policy", buf, sizeof buf), 2);
+    assert_non_null(strstr(buf, "use init-device"));
+    assert_int_equal(check_opts("init-wizard", NULL, "--master-file", buf, sizeof buf), 2);
+    assert_non_null(strstr(buf, "use init-device"));
+
+    /* An unknown command: nothing to check (the dispatch reports it). */
+    assert_int_equal(check_opts("nosuch", NULL, "--wait", buf, sizeof buf), 0);
+    assert_string_equal(buf, "");
+}
+
+/* REQ-TOOL-041..047: the crypto commands in the registry and their pages. */
+static void test_crypto_commands(void **state)
+{
+    static const char *const cmds[][2] = {
+        { "hpke", "seal" }, { "hpke", "open" }, { "xwing", "pub" },
+        { "xwing", "encaps" }, { "xwing", "decaps" }, { "kdf", NULL } };
+    char buf[512], *s, *top;
+    const char *p;
+    size_t i, lines = 0;
+    (void)state;
+
+    for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
+        const hem_command *c = hem_registry_find(cmds[i][0], cmds[i][1]);
+        assert_non_null(c);
+        assert_int_equal(c->auth, HEM_AUTH_BEARER);
+        assert_int_equal(c->section, HEM_SECTION_MAIN);
+    }
+
+    /* REQ-TOOL-039: the new options on their own commands only. */
+    assert_int_equal(check_opts("hpke", "seal", "--peer-pub", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("hpke", "seal", "--enc-out", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("hpke", "seal", "--enc", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("hpke", "open", "--enc", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("hpke", "open", "--peer-pub", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("hpke", "open", "--kem", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("xwing", "pub", "--raw", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("xwing", "pub", "--out", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("xwing", "encaps", "--ss-out", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("xwing", "encaps", "--raw", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("xwing", "decaps", "--ss-out", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --ss-out is not an option of 'xwing "
+                             "decaps' - see hem-tool help xwing decaps\n");
+    assert_int_equal(check_opts("kdf", NULL, "--salt", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("kdf", NULL, "--aead", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --aead is not an option of 'kdf' - "
+                             "see hem-tool help kdf\n");
+    assert_int_equal(check_opts("sign", NULL, "--x25519-kid", buf, sizeof buf), 2);
+
+    /* The pages: BYTES once where BYTES are taken; the secret file rule on
+     * the four secret outputs; the command-specific facts. */
+    s = render_cmd("hpke", "seal", 0);
+    p = strstr(s, "BYTES values:");
+    assert_non_null(p);
+    assert_null(strstr(p + 1, "BYTES values:"));
+    assert_non_null(strstr(s, "--peer-pub FILE"));
+    assert_non_null(strstr(s, "--x25519-kid KID2"));
+    assert_null(strstr(s, "mode 0600"));          /* nothing secret here */
+    free(s);
+    s = render_cmd("hpke", "open", 0);
+    p = strstr(s, "BYTES values:");
+    assert_non_null(p);
+    assert_null(strstr(p + 1, "BYTES values:"));
+    assert_non_null(strstr(s, "SECRET"));
+    assert_non_null(strstr(s, "new file only"));
+    assert_non_null(strstr(s, "mode 0600"));
+    assert_non_null(strstr(s, "3   the message did not open"));
+    free(s);
+    s = render_cmd("xwing", "pub", 0);
+    assert_non_null(strstr(s, "1216"));
+    assert_null(strstr(s, "BYTES values:"));
+    free(s);
+    s = render_cmd("xwing", "encaps", 0);
+    assert_non_null(strstr(s, "SECRET"));
+    assert_non_null(strstr(s, "--ss-out FILE      write the raw shared secret "
+                              "here: new file only"));
+    assert_non_null(strstr(s, "mode 0600"));
+    free(s);
+    s = render_cmd("xwing", "decaps", 0);
+    assert_non_null(strstr(s, "SECRET"));
+    assert_non_null(strstr(s, "new file only"));
+    assert_non_null(strstr(s, "implicit rejection"));
+    assert_non_null(strstr(s, "success proves nothing"));
+    free(s);
+    s = render_cmd("kdf", NULL, 0);
+    p = strstr(s, "BYTES values:");
+    assert_non_null(p);
+    assert_null(strstr(p + 1, "BYTES values:"));
+    assert_non_null(strstr(s, "SECRET"));
+    assert_non_null(strstr(s, "16..128"));
+    assert_non_null(strstr(s, "new file only"));
+    free(s);
+    s = render_cmd("hpke", NULL, 0);
+    assert_non_null(strstr(s, "hpke seal"));
+    assert_non_null(strstr(s, "hpke open"));
+    free(s);
+
+    /* The top page: one line per family, kdf its own line, <= 45 lines. */
+    top = render_top();
+    assert_non_null(strstr(top, "\n  hpke             seal|open - "));
+    assert_non_null(strstr(top, "\n  xwing            pub|encaps|decaps - "));
+    assert_non_null(strstr(top, "\n  kdf              "));
+    assert_null(strstr(top, "hpke seal"));
+    assert_null(strstr(top, "xwing decaps"));
+    for (p = top; *p != '\0'; p++) {
+        lines += (*p == '\n');
+    }
+    assert_true(lines <= 45);
+    free(top);
+}
+
+/* REQ-TOOL-055 .. 058: verify, ecdh, mac gen / verify in the registry. */
+static void test_ops1_commands(void **state)
+{
+    static const char *const cmds[][2] = {
+        { "verify", NULL }, { "ecdh", NULL }, { "mac", "gen" },
+        { "mac", "verify" } };
+    char buf[512], *s, *top;
+    size_t i;
+    (void)state;
+
+    for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
+        const hem_command *c = hem_registry_find(cmds[i][0], cmds[i][1]);
+        assert_non_null(c);
+        assert_int_equal(c->auth, HEM_AUTH_BEARER);
+        assert_int_equal(check_opts(cmds[i][0], cmds[i][1], "--peer-kid", buf,
+                                    sizeof buf),
+                         strcmp(cmds[i][0], "verify") == 0 ? 2 : 0);
+        assert_int_equal(check_opts(cmds[i][0], cmds[i][1], "--aead", buf,
+                                    sizeof buf), 2);
+        assert_non_null(strstr(buf, "--aead is not an option"));
+        s = render_cmd(cmds[i][0], cmds[i][1], 0);
+        assert_non_null(strstr(s, "HTTPS only"));
+        free(s);
+    }
+    assert_int_equal(check_opts("verify", NULL, "--sig", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("verify", NULL, "--p1363", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("verify", NULL, "--deterministic", buf,
+                                sizeof buf), 2);
+    assert_int_equal(check_opts("sign", NULL, "--sig", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("ecdh", NULL, "--hkdf", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("ecdh", NULL, "--out", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("ecdh", NULL, "--in", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("mac", "gen", "--mac", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("mac", "gen", "--out", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("mac", "verify", "--mac", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("mac", "verify", "--hex", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("kdf", NULL, "--hash", buf, sizeof buf), 2);
+
+    s = render_cmd("verify", NULL, 0);
+    assert_non_null(strstr(s, "b64:\"$(cat s.txt)\""));
+    assert_non_null(strstr(s, "hex:<sign --hex>"));
+    assert_non_null(strstr(s, "file:<the sign --raw file>"));
+    assert_non_null(strstr(s, "--p1363"));
+    assert_non_null(strstr(s, "\n  3   the signature is not valid"));
+    assert_non_null(strstr(s, "BYTES values:"));
+    free(s);
+    s = render_cmd("ecdh", NULL, 0);
+    assert_non_null(strstr(s, "raw_ecdh_enabled"));
+    assert_non_null(strstr(s, "--mode ECDH_RAW"));
+    assert_non_null(strstr(s, "SECRET"));
+    assert_non_null(strstr(s, "new file only"));
+    assert_non_null(strstr(s, "\n  3   the device refused the raw shared "
+                              "secret"));
+    free(s);
+    s = render_cmd("mac", "gen", 0);
+    assert_non_null(strstr(s, "BARE"));
+    assert_non_null(strstr(s, "406"));
+    assert_non_null(strstr(s, "\nexit codes:\n  common: "));
+    free(s);
+    s = render_cmd("mac", "verify", 0);
+    assert_non_null(strstr(s, "constant time"));
+    assert_non_null(strstr(s, "\n  3   the MAC does not match"));
+    free(s);
+    s = render_cmd("mac", NULL, 0);
+    assert_non_null(strstr(s, "mac gen"));
+    assert_non_null(strstr(s, "mac verify"));
+    free(s);
+    s = render_cmd("sign", NULL, 0);      /* its own page, not verify's */
+    assert_non_null(strstr(s, "hem-tool sign - sign a message"));
+    assert_null(strstr(s, "--sig BYTES"));
+    free(s);
+
+    top = render_top();
+    assert_non_null(strstr(top, "\n  ecdh             ECDH with a device "
+                                "key"));
+    assert_non_null(strstr(top, "\n  mac              gen|verify - HMAC "));
+    assert_null(strstr(top, "mac gen"));
+    free(top);
+}
+
+/* REQ-TOOL-059 .. 066: cipher, attest and keys import in the registry. */
+static void test_ops2_commands(void **state)
+{
+    static const char *const cmds[][2] = {
+        { "cipher", "encrypt" }, { "cipher", "decrypt" }, { "cipher", "wrap" },
+        { "cipher", "unwrap" }, { "attest", "show" }, { "attest", "token" },
+        { "keys", "import" } };
+    char buf[512], *s, *top;
+    const char *p;
+    size_t i, lines = 0;
+    (void)state;
+
+    for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
+        const hem_command *c = hem_registry_find(cmds[i][0], cmds[i][1]);
+        assert_non_null(c);
+        assert_int_equal(c->auth, HEM_AUTH_BEARER);
+        assert_int_equal(check_opts(cmds[i][0], cmds[i][1], "--aead", buf,
+                                    sizeof buf), 2);
+        assert_non_null(strstr(buf, "--aead is not an option"));
+        assert_int_equal(check_opts(cmds[i][0], cmds[i][1], "--peer-kid", buf,
+                                    sizeof buf),
+                         strcmp(cmds[i][0], "cipher") == 0 ? 0 : 2);
+        assert_int_equal(check_opts(cmds[i][0], cmds[i][1], "--hkdf-ctx", buf,
+                                    sizeof buf),
+                         strcmp(cmds[i][0], "cipher") == 0 ? 0 : 2);
+    }
+    assert_int_equal(check_opts("cipher", "encrypt", "--alg", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("cipher", "encrypt", "--aad", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("cipher", "encrypt", "--iv", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("cipher", "encrypt", "--hex", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("cipher", "decrypt", "--ct", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("cipher", "decrypt", "--tag", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("cipher", "wrap", "--iv", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("cipher", "wrap", "--aad", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("cipher", "wrap", "--tag", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("cipher", "unwrap", "--raw", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("attest", "show", "--nonce", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("attest", "show", "--aud", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("attest", "token", "--aud", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("attest", "token", "--pop-arg", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("attest", "token", "--metadata", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("keys", "import", "--mode", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("keys", "import", "--in", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("keys", "gen", "--in", buf, sizeof buf), 2);
+
+    s = render_cmd("cipher", "encrypt", 0);
+    assert_non_null(strstr(s, "CBC is NOT authenticated"));
+    assert_non_null(strstr(s, "\"encedo-encrypt:v1:<alg in lower case>:\""));
+    assert_non_null(strstr(s, "format: hem-tool-cipher-v1"));
+    assert_non_null(strstr(s, "HTTPS only"));
+    assert_non_null(strstr(s, "\nexit codes:\n  common: "));
+    free(s);
+    s = render_cmd("cipher", "decrypt", 0);
+    assert_non_null(strstr(s, "SECRET"));
+    assert_non_null(strstr(s, "new file only"));
+    assert_non_null(strstr(s, "\n  3   the ciphertext did not decrypt"));
+    free(s);
+    s = render_cmd("cipher", "wrap", 0);
+    assert_non_null(strstr(s, "\"encedo-wrap:v1:aes<bits>:\""));
+    assert_non_null(strstr(s, "A6A6A6A6A6A6A6A6"));
+    free(s);
+    s = render_cmd("cipher", "unwrap", 0);
+    assert_non_null(strstr(s, "\n  3   the RFC 3394 integrity check failed"));
+    assert_non_null(strstr(s, "keep that line's line end"));
+    free(s);
+    s = render_cmd("cipher", NULL, 0);
+    assert_non_null(strstr(s, "cipher encrypt"));
+    assert_non_null(strstr(s, "cipher unwrap"));
+    free(s);
+    s = render_cmd("attest", "show", 0);
+    assert_non_null(strstr(s, "UNVERIFIED"));
+    assert_non_null(strstr(s, "no verification helper"));
+    assert_non_null(strstr(s, "What a verifier checks"));
+    assert_non_null(strstr(s, "replayed"));
+    free(s);
+    s = render_cmd("attest", "token", 0);
+    assert_non_null(strstr(s, "UNVERIFIED"));
+    assert_non_null(strstr(s, "exp = iat + 300"));
+    assert_non_null(strstr(s, "proves freshness to nobody else"));
+    free(s);
+    s = render_cmd("keys", "import", 0);
+    assert_non_null(strstr(s, "no private-key or symmetric-key import"));
+    assert_non_null(strstr(s, "keys pub --raw"));
+    assert_non_null(strstr(s, "exit 16"));
+    free(s);
+
+    top = render_top();
+    assert_non_null(strstr(top, "\n  cipher           encrypt|decrypt|wrap|"
+                                "unwrap - "));
+    assert_non_null(strstr(top, "\n  attest           show|token - "));
+    assert_non_null(strstr(top, "UNVERIFIED"));
+    assert_null(strstr(top, "keys import"));
+    assert_null(strstr(top, "cipher wrap"));
+    for (p = top; *p != '\0'; p++) {
+        lines += (*p == '\n');
+    }
+    assert_int_equal((int)lines, 45);       /* REQ-TOOL-020 rev 6 */
+    free(top);
+}
+
+/* REQ-TOOL-048..052 / 054: the OTP and system commands in the registry. */
+static void test_otpsys_commands(void **state)
+{
+    static const char *const cmds[][2] = {
+        { "otp", "code" }, { "otp", "verify" }, { "otp", "derive" },
+        { "defrag", "check" }, { "defrag", "start" }, { "config", NULL } };
+    char buf[512], *s, *top;
+    const char *p;
+    size_t i;
+    (void)state;
+
+    for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
+        const hem_command *c = hem_registry_find(cmds[i][0], cmds[i][1]);
+        assert_non_null(c);
+        assert_int_equal(c->auth, HEM_AUTH_BEARER);
+        assert_int_equal(c->section, HEM_SECTION_MAIN);
+    }
+
+    /* REQ-TOOL-039 on the new commands. */
+    assert_int_equal(check_opts("otp", "code", "--counter", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "code", "--time", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "code", "--timeout", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "code", "--window", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --window is not an option of 'otp "
+                             "code' - see hem-tool help otp code\n");
+    assert_int_equal(check_opts("otp", "code", "--in", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("otp", "verify", "--window", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "verify", "--last-step", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "verify", "--in", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "verify", "--label", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("otp", "derive", "--peer-kid", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "derive", "--peer-pub", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "derive", "--salt", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("otp", "derive", "--counter", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("otp", "derive", "--mode", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("defrag", "start", "--yes", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("defrag", "start", "--wait", buf, sizeof buf), 0);
+    assert_int_equal(check_opts("defrag", "check", "--yes", buf, sizeof buf), 2);
+    assert_string_equal(buf, "error: --yes is not an option of 'defrag "
+                             "check' - see hem-tool help defrag check\n");
+    assert_int_equal(check_opts("config", NULL, "--hostname", buf, sizeof buf), 2);
+    assert_int_equal(check_opts("kdf", NULL, "--peer-kid", buf, sizeof buf), 2);
+
+    s = render_cmd("otp", "code", 0);
+    assert_non_null(strstr(s, "device clock"));
+    assert_non_null(strstr(s, "--timeout"));
+    assert_non_null(strstr(s, "otp derive"));
+    assert_non_null(strstr(s, "keys gen SHA1"));
+    assert_non_null(strstr(s, "2^31"));
+    assert_non_null(strstr(s, "\nexit codes:\n  common: "));
+    free(s);
+    s = render_cmd("otp", "verify", 0);
+    assert_non_null(strstr(s, "stdin"));
+    assert_non_null(strstr(s, "never from"));
+    assert_non_null(strstr(s, "--last-step"));
+    assert_non_null(strstr(s, "\n  3   the code does not match"));
+    assert_non_null(strstr(s, "\n  4   --last-step"));
+    free(s);
+    s = render_cmd("otp", "derive", 0);
+    assert_non_null(strstr(s, "HKDF-SHA512"));
+    assert_non_null(strstr(s, "encedo-derive:v1:sha1"));
+    assert_non_null(strstr(s, "SHA-1(seed)"));
+    assert_non_null(strstr(s, "keys gen SHA1"));
+    assert_non_null(strstr(s, "otpauth://"));
+    p = strstr(s, "BYTES values:");
+    assert_non_null(p);
+    assert_null(strstr(p + 1, "BYTES values:"));
+    free(s);
+    s = render_cmd("defrag", "check", 0);
+    assert_non_null(strstr(s, "append-only"));
+    assert_non_null(strstr(s, "dry run"));
+    assert_non_null(strstr(s, "lock"));
+    assert_non_null(strstr(s, "defrag start"));
+    assert_non_null(strstr(s, "\n  3   the report shows a key-storage fault"));
+    free(s);
+    s = render_cmd("defrag", "start", 0);
+    assert_non_null(strstr(s, "REBOOTS"));
+    assert_non_null(strstr(s, "every user"));
+    assert_non_null(strstr(s, "session token"));
+    assert_non_null(strstr(s, "KID"));
+    assert_non_null(strstr(s, "lost for good"));
+    assert_non_null(strstr(s, "locks the key"));
+    assert_non_null(strstr(s, "NOT the typed hostname"));
+    assert_non_null(strstr(s, "\n  3   declined"));
+    assert_non_null(strstr(s, "\n  4   --wait"));
+    assert_non_null(strstr(s, "\n  5   --wait"));
+    free(s);
+    s = render_cmd("config", NULL, 0);
+    assert_non_null(strstr(s, "Read-only"));
+    assert_non_null(strstr(s, "policy"));
+    free(s);
+    s = render_cmd("otp", NULL, 0);
+    assert_non_null(strstr(s, "otp code"));
+    assert_non_null(strstr(s, "otp verify"));
+    assert_non_null(strstr(s, "otp derive"));
+    free(s);
+
+    top = render_top();
+    assert_non_null(strstr(top, "\n  otp              code|verify|derive - "));
+    assert_non_null(strstr(top, "\n  defrag           check|start - "));
+    assert_non_null(strstr(top, "(start REBOOTS)"));
+    assert_non_null(strstr(top, "\n  config           "));
+    assert_null(strstr(top, "otp code"));
+    assert_null(strstr(top, "defrag check"));
+    free(top);
+}
+
+/* REQ-TOOL-020 (the final CLI pass): the top page names every family and
+ * every top-level command - nothing is reachable only by knowing its name -
+ * and every command renders its own page; at most 45 lines. */
+static void test_top_page_lists_everything(void **state)
+{
+    size_t nf = 0, nc = 0, i, lines = 0;
+    const hem_family *fams = hem_registry_families(&nf);
+    const hem_command *cmds = hem_registry_commands(&nc);
+    char *top = render_top();
+    const char *p;
+    (void)state;
+
+    for (i = 0; i < nf; i++) {
+        char line[40];
+        snprintf(line, sizeof line, "\n  %-16s ", fams[i].name);
+        p = strstr(top, line);
+        if (p == NULL) {
+            /* a family with one member in a group shows "fam sub" there */
+            snprintf(line, sizeof line, "\n  %s ", fams[i].name);
+            p = strstr(top, line);
+        }
+        assert_non_null(p);
+    }
+    for (i = 0; i < nc; i++) {
+        char *page;
+        if (cmds[i].family == NULL) {
+            char line[40], first[40], second[40];
+            snprintf(line, sizeof line, "\n  %-16s ", cmds[i].name);
+            /* or in a shared line (REQ-TOOL-020 rev 6 rule 1) */
+            snprintf(first, sizeof first, "\n  %s|", cmds[i].name);
+            snprintf(second, sizeof second, "|%s ", cmds[i].name);
+            if (strstr(top, line) == NULL) {
+                assert_true(strstr(top, first) != NULL ||
+                            strstr(top, second) != NULL);
+            }
+        }
+        page = render_cmd(cmds[i].family != NULL ? cmds[i].family
+                                                 : cmds[i].name,
+                          cmds[i].family != NULL ? cmds[i].name : NULL, 0);
+        assert_non_null(strstr(page, "usage: hem-tool [options] "));
+        assert_non_null(strstr(page, cmds[i].synopsis));
+        free(page);
+    }
     for (p = top; *p != '\0'; p++) {
         lines += (*p == '\n');
     }
@@ -229,6 +977,46 @@ static void test_per_command_help(void **state)
 
     s = render_cmd("ext", "pair", 0);
     assert_non_null(strstr(s, "passphrase only"));
+    free(s);
+
+    /* The core-stage help texts. */
+    s = render_cmd("sign", NULL, 0);
+    assert_non_null(strstr(s, "--p1363"));
+    assert_non_null(strstr(s, "--deterministic"));
+    assert_non_null(strstr(s, "ML-DSA"));
+    free(s);
+    s = render_cmd("random", NULL, 0);
+    assert_non_null(strstr(s, "1..8192"));
+    free(s);
+    s = render_cmd("logs", "key", 0);
+    assert_non_null(strstr(s, "--challenge HEX"));
+    assert_non_null(strstr(s, "3   the device's proof"));
+    free(s);
+    s = render_cmd("init-device", NULL, 0);
+    assert_non_null(strstr(s, "--policy LIST"));
+    assert_non_null(strstr(s, "--master-file FILE"));
+    /* verifies: REQ-TOOL-021 rev 6 - neither removed flag is listed; the
+     * disk0 default is hem-tool's value (the device needs one, the SDK has
+     * none) and the page says why. */
+    assert_null(strstr(s, "--master-words"));
+    assert_null(strstr(s, "--master-secret-hex"));
+    assert_null(strstr(s, "DEPRECATED"));
+    assert_non_null(strstr(s, "asked twice, hidden"));
+    assert_non_null(strstr(s, "512-byte SECTORS"));
+    assert_non_null(strstr(s, "(default 8388608 = 4 GiB, hem-tool's value: "
+                              "the device needs one, the SDK has no default)"));
+    assert_non_null(strstr(s, "neither it nor the SDK has a default"));
+    assert_non_null(strstr(s, "tls-recover"));
+    free(s);
+    s = render_cmd("wipe-device", NULL, 0);
+    assert_non_null(strstr(s, "--factory"));
+    free(s);
+    s = render_cmd("keys", "list", 0);
+    assert_non_null(strstr(s, "--pubkey"));
+    assert_non_null(strstr(s, "pubkey_in_list"));
+    free(s);
+    s = render_cmd("keys", "update", 0);
+    assert_non_null(strstr(s, "[--label LABEL] [--descr STR]"));
     free(s);
 
     /* Unknown command / subcommand → -1 (main.c exits 2 on that). */
@@ -273,7 +1061,16 @@ int main(void)
         cmocka_unit_test(test_auth_classes),
         cmocka_unit_test(test_manual_recovery_section),
         cmocka_unit_test(test_top_page_shape),
+        cmocka_unit_test(test_top_page_folds_families),
+        cmocka_unit_test(test_families),
+        cmocka_unit_test(test_exit_rows),
+        cmocka_unit_test(test_option_check),
         cmocka_unit_test(test_per_command_help),
+        cmocka_unit_test(test_crypto_commands),
+        cmocka_unit_test(test_ops1_commands),
+        cmocka_unit_test(test_ops2_commands),
+        cmocka_unit_test(test_otpsys_commands),
+        cmocka_unit_test(test_top_page_lists_everything),
         cmocka_unit_test(test_url_resolution),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

@@ -2,13 +2,14 @@
  * test_random_tool.c — the hem-tool `random` subcommand (hem-tool-core
  * random.c) driven offline through the fake transport.
  *
- * verifies: REQ-TOOL-010 (`random 20 --kid K` issues 2 encrypt requests
- *           against K and prints 40 hex chars + newline; --raw writes
- *           exactly N bytes; without --kid the sequence is create → harvest
- *           → delete, and the delete also runs on an injected harvest
- *           failure; N=0 / N>4096 / non-numeric / missing passphrase →
- *           exit 2 with zero transport calls; a delete failure → exit 1
- *           with the leftover kid named)
+ * verifies: REQ-TOOL-010 (SDK 2.0 / firmware 1.3.x: `random 20` is login +
+ *           ONE GET /api/crypto/random/20 under a keymgmt:search token -
+ *           no key is created, used or deleted - and prints 40 hex chars +
+ *           newline; --raw writes exactly N bytes; rev 3: N=8192 is one
+ *           request; N=0 / N>8192 / non-numeric / missing passphrase → exit 2 with
+ *           zero transport calls; device 500 and a short `rnd` → exit 1
+ *           with the SDK's report; `--kid` removed: test_registry.c),
+ *           REQ-TOOL-032 (a device 409 → exit 16 with the state line)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -27,6 +28,7 @@
 #include "fixtures/ejwt_login_vector.h"
 
 #include "random.h"
+#include "tool_auth.h"
 
 #define CHALLENGE_JSON \
     "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
@@ -70,22 +72,19 @@ static void push_login(ehem_transport *fake, const char *tag)
 }
 
 #define TEST_KID "09bd0958e1499ecfd51ea62a3f49a84c"
-#define NEW_KID  "aabbccddeeff00112233445566778899"
 
-/* CBC-shaped encrypt response; IV = 16 bytes of 0x0f ("Dw8PDw8PDw8PDw8PDw8PDw=="
- * — computed below at runtime to stay honest). */
-static void push_cbc_iv(ehem_transport *fake, uint8_t fill)
+/* Queue the firmware 1.3.x reply {"rnd":"<base64 of n bytes of fill>"}. */
+static void push_rnd(ehem_transport *fake, size_t n, uint8_t fill)
 {
-    uint8_t iv[16];
-    char iv_b64[32];
-    char resp[128];
-    size_t n;
+    static uint8_t raw[8192];
+    static char b64[11000], resp[11100];
+    size_t m;
 
-    memset(iv, fill, sizeof iv);
-    n = ehem_b64_std_encode(iv, sizeof iv, iv_b64, sizeof iv_b64);
-    assert_int_not_equal(n, (size_t)-1);
-    snprintf(resp, sizeof resp,
-             "{\"ciphertext\":\"BAULDA==\",\"iv\":\"%s\"}", iv_b64);
+    assert_true(n <= sizeof raw);
+    memset(raw, fill, n);
+    m = ehem_b64_std_encode(raw, n, b64, sizeof b64);
+    assert_int_not_equal(m, (size_t)-1);
+    snprintf(resp, sizeof resp, "{\"rnd\":\"%s\"}", b64);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, resp), 0);
 }
 
@@ -99,279 +98,244 @@ static size_t slurp(FILE *f, char *buf, size_t cap)
     return n;
 }
 
-static int count_method(ehem_transport *fake, ehem_http_method m)
+/* True when request `i` is the token POST whose eJWT payload names `scope`. */
+static int token_scope_is(ehem_transport *fake, size_t i, const char *scope)
 {
-    int n = 0;
+    const fake_captured_request *r = fake_transport_request(fake, i);
+    const char *q, *d1, *d2;
+    char ejwt[1024], payload[1024], want[128];
+    uint8_t raw[1024];
+    size_t len, n;
+
+    if (r == NULL || r->body == NULL ||
+        strcmp(r->path, "/api/auth/token") != 0) {
+        return 0;
+    }
+    q = strstr((const char *)r->body, "{\"auth\":\"");
+    if (q == NULL) {
+        return 0;
+    }
+    q += 9;
+    len = strcspn(q, "\"");
+    if (len >= sizeof ejwt) {
+        return 0;
+    }
+    memcpy(ejwt, q, len);
+    ejwt[len] = '\0';
+    d1 = strchr(ejwt, '.');
+    d2 = (d1 != NULL) ? strchr(d1 + 1, '.') : NULL;
+    if (d2 == NULL) {
+        return 0;
+    }
+    n = ehem_b64url_decode(d1 + 1, (size_t)(d2 - (d1 + 1)), raw, sizeof raw);
+    if (n == (size_t)-1 || n >= sizeof payload) {
+        return 0;
+    }
+    memcpy(payload, raw, n);
+    payload[n] = '\0';
+    snprintf(want, sizeof want, "\"scope\":\"%s\"", scope);
+    return strstr(payload, want) != NULL;
+}
+
+/* No captured request touches /api/keymgmt/. */
+static int no_keymgmt(ehem_transport *fake)
+{
     for (size_t i = 0; i < fake_transport_request_count(fake); i++) {
-        if (fake_transport_request(fake, i)->method == m) {
-            n++;
+        if (strncmp(fake_transport_request(fake, i)->path,
+                    "/api/keymgmt/", 13) == 0) {
+            return 0;
         }
     }
-    return n;
+    return 1;
+}
+
+typedef struct {
+    int    ret;
+    char   out[17000];
+    size_t out_len;
+    char   err[1024];
+    size_t requests;
+} rnd_result;
+
+/* Run hem_random_run with the scripted fake; `raw` per the CLI. */
+static void run_random(rnd_result *r, ehem_transport *fake,
+                       const char *passphrase, const char *count, int raw)
+{
+    ehem_ctx *ctx = ctx_with(fake);
+    FILE *out = tmpfile();
+    FILE *err = tmpfile();
+    hem_random_opts o;
+
+    assert_non_null(out);
+    assert_non_null(err);
+    memset(&o, 0, sizeof o);
+    o.passphrase = passphrase;
+    o.count_arg  = count;
+    o.raw        = raw;
+    o.out        = out;
+    o.err        = err;
+
+    memset(r, 0, sizeof *r);
+    r->ret = hem_random_run(ctx, &o);
+    r->out_len = slurp(out, r->out, sizeof r->out);
+    slurp(err, r->err, sizeof r->err);
+    r->requests = fake_transport_request_count(fake);
+
+    fclose(out);
+    fclose(err);
+    ehem_ctx_destroy(ctx);
 }
 
 /* -------------------------------------------------------------------------- */
 
-static void test_random_with_kid_hex_output(void **state)
+static void test_random_hex_output(void **state)
 {
     (void)state;
+    rnd_result r;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "t1");
-    push_cbc_iv(fake, 0xab);
-    push_cbc_iv(fake, 0xcd);
+    push_rnd(fake, 20, 0xab);
 
-    ehem_ctx *ctx = ctx_with(fake);
-    FILE *out = tmpfile();
-    FILE *err = tmpfile();
-    hem_random_opts o;
-    char got[256];
+    run_random(&r, fake, EJWT_FX_PASSPHRASE, "20", 0);
+    assert_int_equal(r.ret, HEM_RANDOM_OK);
 
-    memset(&o, 0, sizeof o);
-    o.passphrase = EJWT_FX_PASSPHRASE;
-    o.count_arg  = "20";
-    o.kid        = TEST_KID;
-    o.out        = out;
-    o.err        = err;
+    /* 40 hex chars + newline. */
+    assert_int_equal((int)strlen(r.out), 41);
+    assert_memory_equal(r.out, "abababababababababababababababababababab\n", 41);
+    assert_string_equal(r.err, "");
 
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_OK);
+    /* challenge + token (scope keymgmt:search) + ONE random GET; no key. */
+    assert_int_equal((int)r.requests, 3);
+    assert_true(token_scope_is(fake, 1, "keymgmt:search"));
+    const fake_captured_request *g = fake_transport_request(fake, 2);
+    assert_int_equal(g->method, EHEM_HTTP_GET);
+    assert_string_equal(g->path, "/api/crypto/random/20");
+    assert_true(no_keymgmt(fake));
 
-    /* 40 hex chars + newline: 16×"ab" then 4×"cd". */
-    slurp(out, got, sizeof got);
-    assert_int_equal((int)strlen(got), 41);
-    assert_memory_equal(got,
-        "abababababababababababababababab", 32);
-    assert_memory_equal(got + 32, "cdcdcdcd\n", 9);
-
-    /* login (2) + 2 encrypts; NO create/delete with --kid. */
-    assert_int_equal((int)fake_transport_request_count(fake), 4);
-    assert_int_equal(count_method(fake, EHEM_HTTP_DELETE), 0);
-
-    fclose(out);
-    fclose(err);
-    ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
 static void test_random_raw_output(void **state)
 {
     (void)state;
+    rnd_result r;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "t2");
-    push_cbc_iv(fake, 0x77);
+    push_rnd(fake, 9, 0x77);
 
-    ehem_ctx *ctx = ctx_with(fake);
-    FILE *out = tmpfile();
-    hem_random_opts o;
-    char got[64];
-    size_t n;
-
-    memset(&o, 0, sizeof o);
-    o.passphrase = EJWT_FX_PASSPHRASE;
-    o.count_arg  = "9";
-    o.kid        = TEST_KID;
-    o.raw        = 1;
-    o.out        = out;
-    o.err        = tmpfile();
-
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_OK);
-    n = slurp(out, got, sizeof got);
-    assert_int_equal((int)n, 9);          /* exactly N bytes, no newline */
+    run_random(&r, fake, EJWT_FX_PASSPHRASE, "9", 1);
+    assert_int_equal(r.ret, HEM_RANDOM_OK);
+    assert_int_equal((int)r.out_len, 9);          /* exactly N bytes, no newline */
     for (int i = 0; i < 9; i++) {
-        assert_int_equal((uint8_t)got[i], 0x77);
+        assert_int_equal((uint8_t)r.out[i], 0x77);
     }
-
-    fclose(out);
-    fclose(o.err);
-    ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-static void test_random_transient_key_lifecycle(void **state)
+/* The maximum N = 8192 is one request (EHEM_RANDOM_MAX_PER_REQUEST).
+ * verifies: REQ-TOOL-010 rev 3 */
+static void test_random_max_one_request(void **state)
 {
     (void)state;
+    rnd_result r;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    /* login(gen) + create + login(use) + encrypt + login(del) + delete. */
-    push_login(fake, "t3a");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  "{\"kid\":\"" NEW_KID "\"}"),
-                     0);
-    push_login(fake, "t3b");
-    push_cbc_iv(fake, 0x42);
-    push_login(fake, "t3c");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    push_login(fake, "t3");
+    push_rnd(fake, 8192, 0x5a);
 
-    ehem_ctx *ctx = ctx_with(fake);
-    FILE *out = tmpfile();
-    hem_random_opts o;
-
-    memset(&o, 0, sizeof o);
-    o.passphrase = EJWT_FX_PASSPHRASE;
-    o.count_arg  = "16";
-    o.out        = out;
-    o.err        = tmpfile();
-
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_OK);
-
-    assert_int_equal((int)fake_transport_request_count(fake), 9);
-    const fake_captured_request *create = fake_transport_request(fake, 2);
-    assert_non_null(create);
-    assert_string_equal(create->path, "/api/keymgmt/create");
-    assert_non_null(strstr((const char *)create->body,
-                           "\"label\":\"EHEMTEST hem-tool random\""));
-    assert_non_null(strstr((const char *)create->body, "\"type\":\"AES128\""));
-    const fake_captured_request *del = fake_transport_request(fake, 8);
-    assert_non_null(del);
-    assert_int_equal(del->method, EHEM_HTTP_DELETE);
-    assert_string_equal(del->path, "/api/keymgmt/delete/" NEW_KID);
-
-    fclose(out);
-    fclose(o.err);
-    ehem_ctx_destroy(ctx);
-    fake_transport_free(fake);
-}
-
-static void test_random_delete_runs_on_harvest_failure(void **state)
-{
-    (void)state;
-    set_now(EJWT_FX_NOW);
-
-    ehem_transport *fake = fake_transport_new();
-    assert_non_null(fake);
-    push_login(fake, "t4a");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  "{\"kid\":\"" NEW_KID "\"}"),
-                     0);
-    push_login(fake, "t4b");
-    /* Harvest fails: device 406 on the encrypt. */
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406, NULL), 0);
-    push_login(fake, "t4c");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
-
-    ehem_ctx *ctx = ctx_with(fake);
-    hem_random_opts o;
-
-    memset(&o, 0, sizeof o);
-    o.passphrase = EJWT_FX_PASSPHRASE;
-    o.count_arg  = "16";
-    o.out        = tmpfile();
-    o.err        = tmpfile();
-
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_RUNTIME);
-
-    /* The delete STILL happened. */
-    assert_int_equal(count_method(fake, EHEM_HTTP_DELETE), 1);
-    const fake_captured_request *del =
-        fake_transport_request(fake, fake_transport_request_count(fake) - 1);
-    assert_string_equal(del->path, "/api/keymgmt/delete/" NEW_KID);
-
-    fclose(o.out);
-    fclose(o.err);
-    ehem_ctx_destroy(ctx);
+    run_random(&r, fake, EJWT_FX_PASSPHRASE, "8192", 1);
+    assert_int_equal(r.ret, HEM_RANDOM_OK);
+    assert_int_equal((int)r.out_len, 8192);
+    assert_int_equal((int)r.requests, 3);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/crypto/random/8192");
     fake_transport_free(fake);
 }
 
 static void test_random_usage_errors_no_io(void **state)
 {
     (void)state;
+    rnd_result r;
     set_now(EJWT_FX_NOW);
-
-    ehem_transport *fake = fake_transport_new();
-    assert_non_null(fake);
-    ehem_ctx *ctx = ctx_with(fake);
-    hem_random_opts o;
-    static const char *bad_counts[] = { NULL, "", "0", "4097", "12x", "-4" };
+    static const char *bad_counts[] = { NULL, "", "0", "8193", "12x", "-4" };
 
     for (size_t i = 0; i < sizeof bad_counts / sizeof bad_counts[0]; i++) {
-        memset(&o, 0, sizeof o);
-        o.passphrase = EJWT_FX_PASSPHRASE;
-        o.count_arg  = bad_counts[i];
-        o.out        = tmpfile();
-        o.err        = tmpfile();
-        assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_USAGE);
-        fclose(o.out);
-        fclose(o.err);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        run_random(&r, fake, EJWT_FX_PASSPHRASE, bad_counts[i], 0);
+        assert_int_equal(r.ret, HEM_RANDOM_USAGE);
+        assert_int_equal((int)r.requests, 0);
+        fake_transport_free(fake);
     }
 
-    /* Missing passphrase; malformed --kid. */
-    memset(&o, 0, sizeof o);
-    o.count_arg = "16";
-    o.out = tmpfile();
-    o.err = tmpfile();
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_USAGE);
-    fclose(o.out);
-    fclose(o.err);
-
-    memset(&o, 0, sizeof o);
-    o.passphrase = EJWT_FX_PASSPHRASE;
-    o.count_arg = "16";
-    o.kid = "not-a-kid";
-    o.out = tmpfile();
-    o.err = tmpfile();
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_USAGE);
-    fclose(o.out);
-    fclose(o.err);
-
-    assert_int_equal((int)fake_transport_request_count(fake), 0);
-
-    ehem_ctx_destroy(ctx);
+    /* Missing passphrase. */
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    run_random(&r, fake, NULL, "16", 0);
+    assert_int_equal(r.ret, HEM_RANDOM_USAGE);
+    assert_int_equal((int)r.requests, 0);
     fake_transport_free(fake);
 }
 
-static void test_random_delete_failure_is_runtime(void **state)
+/* Device 409 (self-test failure / busy) → STATE: exit 16 with the state
+ * line (REQ-TOOL-032); 500 (DRBG failure) → DEVICE, a reply one byte short →
+ * PROTOCOL: exit 1; nothing on stdout in every case. */
+static void test_random_device_errors(void **state)
 {
     (void)state;
+    rnd_result r;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "t5a");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  "{\"kid\":\"" NEW_KID "\"}"),
-                     0);
-    push_login(fake, "t5b");
-    push_cbc_iv(fake, 0x01);
-    push_login(fake, "t5c");
-    /* Delete fails: device 406. */
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406, NULL), 0);
+    push_login(fake, "t5");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    run_random(&r, fake, EJWT_FX_PASSPHRASE, "8", 0);
+    assert_int_equal(r.ret, HEM_TOOL_EXIT_STATE);
+    assert_int_equal(HEM_TOOL_EXIT_STATE, 16);
+    assert_non_null(strstr(r.err, "EHEM_ERR_STATE"));
+    assert_non_null(strstr(r.err, "current state"));
+    assert_non_null(strstr(r.err, "hem-tool status"));
+    assert_int_equal((int)r.out_len, 0);
+    fake_transport_free(fake);
 
-    ehem_ctx *ctx = ctx_with(fake);
-    hem_random_opts o;
-    char errtxt[512];
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "t6");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+    run_random(&r, fake, EJWT_FX_PASSPHRASE, "8", 0);
+    assert_int_equal(r.ret, HEM_RANDOM_RUNTIME);
+    assert_non_null(strstr(r.err, "EHEM_ERR_DEVICE"));
+    assert_int_equal((int)r.out_len, 0);
+    fake_transport_free(fake);
 
-    memset(&o, 0, sizeof o);
-    o.passphrase = EJWT_FX_PASSPHRASE;
-    o.count_arg  = "8";
-    o.out        = tmpfile();
-    o.err        = tmpfile();
-
-    assert_int_equal(hem_random_run(ctx, &o), HEM_RANDOM_RUNTIME);
-    slurp(o.err, errtxt, sizeof errtxt);
-    assert_non_null(strstr(errtxt, NEW_KID));   /* leftover kid named */
-
-    fclose(o.out);
-    fclose(o.err);
-    ehem_ctx_destroy(ctx);
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "t7");
+    push_rnd(fake, 7, 0x33);                    /* 8 asked, 7 delivered */
+    run_random(&r, fake, EJWT_FX_PASSPHRASE, "8", 0);
+    assert_int_equal(r.ret, HEM_RANDOM_RUNTIME);
+    assert_non_null(strstr(r.err, "EHEM_ERR_PROTOCOL"));
+    assert_int_equal((int)r.out_len, 0);
     fake_transport_free(fake);
 }
 
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_random_with_kid_hex_output),
+        cmocka_unit_test(test_random_hex_output),
         cmocka_unit_test(test_random_raw_output),
-        cmocka_unit_test(test_random_transient_key_lifecycle),
-        cmocka_unit_test(test_random_delete_runs_on_harvest_failure),
+        cmocka_unit_test(test_random_max_one_request),
         cmocka_unit_test(test_random_usage_errors_no_io),
-        cmocka_unit_test(test_random_delete_failure_is_runtime),
+        cmocka_unit_test(test_random_device_errors),
     };
     if (ehem_global_init() != EHEM_OK) {
         return 1;

@@ -24,7 +24,8 @@ enum {
     HEM_EXT_RUNTIME  = 1,   /* device / cloud / login failure */
     HEM_EXT_USAGE    = 2,   /* missing passphrase or bad arguments */
     HEM_EXT_TIMEOUT  = 3,   /* pair: QR never scanned; login: push unanswered */
-    HEM_EXT_REFUSED  = 4,   /* pair: device 406 (slots full / already paired);
+    HEM_EXT_REFUSED  = 4,   /* pair: device 409 (already paired, storage full
+                             * or busy - firmware 1.2.2 answered 406);
                              * login: rejected on the phone */
     HEM_EXT_NOAUTH   = 5    /* login: pre-check found no paired authenticator
                              * (only detectable when a passphrase is available) */
@@ -43,6 +44,8 @@ typedef struct {
     unsigned    poll_delay_ms; /* delay between polls, VERBATIM (0 = none) */
     FILE       *out;           /* progress (NULL → stdout) */
     FILE       *err;           /* diagnostics (NULL → stderr) */
+    bool        check_firmware; /* REQ-TOOL-031 after the local checks
+                                 * (hem_tool_firmware_gate) */
 } hem_ext_pair_opts;
 
 /*
@@ -77,6 +80,8 @@ typedef struct {
     long        timeout_ms;    /* confirmation timeout (0 → 60 000) */
     FILE       *out;
     FILE       *err;
+    bool        check_firmware; /* REQ-TOOL-031 after the local checks
+                                 * (hem_tool_firmware_gate) */
 } hem_ext_login_opts;
 
 /*

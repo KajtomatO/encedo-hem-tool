@@ -19,6 +19,10 @@ hem_add_unit_test(test_tool_m7 SOURCES test_tool_m7.c)
 hem_add_unit_test(test_recover SOURCES test_recover.c)
 # REQ-TOOL-022: `wipe-device`.
 hem_add_unit_test(test_wipe SOURCES test_wipe.c)
+# REQ-TOOL-014: `reboot [--wait]` (reboot_cmd.c).
+hem_add_unit_test(test_reboot_tool SOURCES test_reboot_tool.c)
+# REQ-TOOL-022 (+014): the restart wait; the firmware check at connect.
+hem_add_unit_test(test_restart_wait SOURCES test_restart_wait.c)
 # REQ-TOOL-021: `init-device`.
 hem_add_unit_test(test_init_tool SOURCES test_init_tool.c)
 # REQ-TOOL-028: `init-wizard` and the no-echo prompt helper.
@@ -34,6 +38,45 @@ hem_add_unit_test(test_tool_auth SOURCES test_tool_auth.c)
 hem_add_unit_test(test_registry SOURCES test_registry.c)
 # REQ-TOOL-027: the key-type table behind `keys gen -h` / `keys types`.
 hem_add_unit_test(test_keytypes SOURCES test_keytypes.c)
+# REQ-TOOL-040: the BYTES option values (conformance/byte-values.json).
+hem_add_unit_test(test_bytes_arg SOURCES test_bytes_arg.c)
+# REQ-TOOL-038: secret outputs (new owner-only file, terminal warning).
+hem_add_unit_test(test_secret_out SOURCES test_secret_out.c)
+# REQ-TOOL-041/042/043: `hpke seal` / `hpke open` and the envelope
+# (conformance/hpke-envelope.json, read at run time).
+hem_add_unit_test(test_hpke_envelope SOURCES test_hpke_envelope.c)
+hem_add_unit_test(test_hpke_tool SOURCES test_hpke_tool.c)
+target_compile_definitions(test_hpke_envelope PRIVATE
+  HEM_CONFORMANCE_DIR="${PROJECT_SOURCE_DIR}/../conformance")
+target_compile_definitions(test_hpke_tool PRIVATE
+  HEM_CONFORMANCE_DIR="${PROJECT_SOURCE_DIR}/../conformance")
+# REQ-TOOL-044/045/046: `xwing pub` / `encaps` / `decaps`.
+hem_add_unit_test(test_xwing_tool SOURCES test_xwing_tool.c)
+# REQ-TOOL-047: `kdf`.
+hem_add_unit_test(test_kdf_tool SOURCES test_kdf_tool.c)
+# REQ-TOOL-055 / 056 / 057 / 058: `verify`, `ecdh`, `mac gen` / `mac verify`.
+hem_add_unit_test(test_verify_tool SOURCES test_verify_tool.c)
+hem_add_unit_test(test_ecdh_tool SOURCES test_ecdh_tool.c)
+hem_add_unit_test(test_mac_tool SOURCES test_mac_tool.c)
+# REQ-TOOL-059 .. 063: `cipher encrypt|decrypt|wrap|unwrap` and the envelope
+# (conformance/cipher-envelope.json, read at run time); REQ-TOOL-064 / 065:
+# `attest show|token`; REQ-TOOL-066: `keys import`.
+hem_add_unit_test(test_cipher_envelope SOURCES test_cipher_envelope.c)
+target_compile_definitions(test_cipher_envelope PRIVATE
+  HEM_CONFORMANCE_DIR="${PROJECT_SOURCE_DIR}/../conformance")
+hem_add_unit_test(test_cipher_tool SOURCES test_cipher_tool.c)
+hem_add_unit_test(test_attest_tool SOURCES test_attest_tool.c)
+hem_add_unit_test(test_keys_import SOURCES test_keys_import.c)
+# REQ-TOOL-048/049/050: `otp code` / `otp verify` / `otp derive`.
+hem_add_unit_test(test_otp_tool SOURCES test_otp_tool.c)
+# REQ-TOOL-051/052: `defrag check` / `defrag start`.
+hem_add_unit_test(test_defrag_tool SOURCES test_defrag_tool.c)
+# REQ-TOOL-054: `config`.
+hem_add_unit_test(test_config_tool SOURCES test_config_tool.c)
+# REQ-TOOL-067: the hidden passphrase prompt (the terminal hook).
+hem_add_unit_test(test_passphrase_prompt SOURCES test_passphrase_prompt.c)
+# REQ-TOOL-031 / 033: local checks, credential, firmware check, login.
+hem_add_unit_test(test_tool_order SOURCES test_tool_order.c)
 # REQ-TOOL-024/025: the start of run — SDK init refusal + exit 12, --version.
 hem_add_unit_test(test_tool_startup SOURCES test_tool_startup.c)
 
@@ -42,7 +85,7 @@ hem_add_unit_test(test_tool_startup SOURCES test_tool_startup.c)
 # EHEM_TEST_FORCE_MISMATCH; the script drives the command line.
 add_executable(hem-tool-forced-mismatch
   ${PROJECT_SOURCE_DIR}/src/main.c tool_force_mismatch.c)
-target_link_libraries(hem-tool-forced-mismatch PRIVATE hem-tool-core hem_test_support)
+target_link_libraries(hem-tool-forced-mismatch PRIVATE hem-tool-core ehem::test-support)
 target_compile_options(hem-tool-forced-mismatch PRIVATE ${HEM_WARNING_FLAGS})
 add_test(NAME tool_startup_cli
   COMMAND ${CMAKE_COMMAND}
@@ -71,6 +114,14 @@ add_test(NAME tests_backend_free
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_tests_backend_free.cmake)
 set_tests_properties(tests_backend_free PROPERTIES LABELS unit)
 
+# REQ-TOOL-037: no source maps EHEM_ERR_ARG (a device 400 too) to exit 2
+# except through tool_auth.c's local-refusal test.
+add_test(NAME arg_exit
+  COMMAND ${CMAKE_COMMAND}
+    -DHEM_SRC_DIR=${PROJECT_SOURCE_DIR}/src
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_arg_exit.cmake)
+set_tests_properties(arg_exit PROPERTIES LABELS unit)
+
 # REQ-PKG-002: the tool sources include the SDK's public headers only.
 add_test(NAME public_api_only
   COMMAND ${CMAKE_COMMAND}
@@ -79,10 +130,18 @@ add_test(NAME public_api_only
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_public_api.cmake)
 set_tests_properties(public_api_only PROPERTIES LABELS unit)
 
+# REQ-PKG-005 (draft): the rules of the `live` job of .github/workflows/c-ci.yml.
+add_test(NAME ci_workflow
+  COMMAND ${CMAKE_COMMAND}
+    -DHEM_WORKFLOW=${PROJECT_SOURCE_DIR}/../.github/workflows/c-ci.yml
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_ci_workflow.cmake)
+set_tests_properties(ci_workflow PROPERTIES LABELS unit)
+
 # REQ-TOOL-030: the C implementation agrees with the shared conformance vectors.
 add_test(NAME conformance_sync
   COMMAND ${CMAKE_COMMAND}
     -DHEM_C_DIR=${PROJECT_SOURCE_DIR}
     -DHEM_CONFORMANCE_DIR=${PROJECT_SOURCE_DIR}/../conformance
+    -DHEM_TOOL=$<TARGET_FILE:hem-tool>
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_conformance_sync.cmake)
 set_tests_properties(conformance_sync PROPERTIES LABELS unit)

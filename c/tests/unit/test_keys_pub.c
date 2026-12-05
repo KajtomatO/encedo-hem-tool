@@ -6,8 +6,12 @@
  *           base64 material; --hex switches encoding; --raw emits exactly
  *           the material bytes and nothing else; CERT/DER_PKEY prints der;
  *           symmetric prints "no material" and exits 0; malformed kid /
- *           missing passphrase → exit 2 with NO transport traffic; 406 →
- *           exit 1 naming the kid; read-only — auth + get only)
+ *           missing passphrase → exit 2 with NO transport traffic; 404 →
+ *           exit 1 naming the kid (firmware 1.3.x: 404 = not found; 406 is
+ *           a storage failure, 409 a state refusal - both exit 1 with the
+ *           SDK's report); read-only — auth + get only. The scripted
+ *           records are firmware 1.3.x get replies: {created, type (flag
+ *           set), label, descr, updated, pubkey | der}.)
  *
  * Output captured via portable tmpfile() (the M2-070 MinGW lesson); login
  * fixtures mirror test_keys.c.
@@ -28,7 +32,9 @@
 #include "ejwt.h"
 #include "transport.h"
 #include "fake_transport.h"
+#include "tool_auth.h"
 #include "fixtures/ejwt_login_vector.h"
+#include "fixtures/cert_fixture.h"
 
 #define CHALLENGE_JSON \
     "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
@@ -83,13 +89,27 @@ static size_t slurp(FILE *f, char *buf, size_t cap)
 
 #define TEST_KID "09bd0958e1499ecfd51ea62a3f49a84c"
 
-/* "BAULDA==" decodes to {0x04,0x05,0x0b,0x0c}. */
+/* A 32-byte public key: {0x04,0x05,0x0b,0x0c, 0x10..0x2b}. */
+#define PUB32_B64 "BAULDBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKis="
+#define PUB32_HEX "04050b0c101112131415161718191a1b1c1d1e1f202122232425262728292a2b"
+
+/* Firmware 1.3.x get replies (SDK test_keymgmt.c test_get_asymmetric,
+ * test_get_cert, test_get_symmetric): an attested Ed25519 key pair, the TLS
+ * certificate (CERT,GENERIC_DER with der), an AES key, an imported X25519
+ * public key (a paired phone's ECDH,CURVE25519 record). */
 static const char GET_ED[] =
-    "{\"type\":\"ED25519\",\"pubkey\":\"BAULDA==\",\"updated\":1717000000}";
-static const char GET_CERT[] = "{\"type\":\"CERT\",\"der\":\"BAULDA==\"}";
-static const char GET_AES[] = "{\"type\":\"AES256\",\"updated\":5}";
+    "{\"created\":1717000000,\"type\":\"ATT,PKEY,ExDSA,ED25519\","
+    "\"label\":\"k1\",\"updated\":1717000000,\"pubkey\":\"" PUB32_B64 "\"}";
+static const char GET_CERT[] =
+    "{\"created\":1794822410,\"type\":\"CERT,GENERIC_DER\","
+    "\"label\":\"TLS Certificate\",\"descr\":\"RE5TOm15LmVuY2UuZG8=\","
+    "\"updated\":1794822410,\"der\":\"" EHEM_FX_LEAF_B64 "\"}";
+static const char GET_AES[] =
+    "{\"created\":5,\"type\":\"ATT,AES256\",\"label\":\"aes\",\"updated\":5}";
 static const char GET_X25519_FLAGS[] =
-    "{\"type\":\"ECDH,CURVE25519\",\"pubkey\":\"BAULDA==\"}";
+    "{\"created\":1794823000,\"type\":\"ECDH,CURVE25519\","
+    "\"label\":\"Pixel 8 (Android)\",\"descr\":\"RVhUQUlE\","
+    "\"updated\":1794823000,\"pubkey\":\"" PUB32_B64 "\"}";
 
 /* Run hem_keys_pub_run against one scripted get response; returns exit code,
  * captures out/err. */
@@ -152,10 +172,11 @@ static void test_pub_asymmetric_b64(void **state)
                              EJWT_FX_PASSPHRASE, out, sizeof out, NULL,
                              &requests), HEM_KEYS_OK);
     assert_non_null(strstr(out, "kid:      " TEST_KID));
-    assert_non_null(strstr(out, "type:     ED25519"));
+    assert_non_null(strstr(out, "type:     ATT,PKEY,ExDSA,ED25519"));
     assert_non_null(strstr(out, "family:   ED25519"));
+    assert_non_null(strstr(out, "modes:    ExDSA"));
     assert_non_null(strstr(out, "updated:  1717000000"));
-    assert_non_null(strstr(out, "pubkey:   BAULDA=="));
+    assert_non_null(strstr(out, "pubkey:   " PUB32_B64));
     /* Read-only: challenge GET + token POST + get GET, nothing else. */
     assert_int_equal((int)requests, 3);
 }
@@ -171,7 +192,7 @@ static void test_pub_hex_and_flag_set(void **state)
     assert_non_null(strstr(out, "type:     ECDH,CURVE25519"));
     assert_non_null(strstr(out, "family:   CURVE25519"));
     assert_non_null(strstr(out, "modes:    ECDH"));
-    assert_non_null(strstr(out, "pubkey:   04050b0c"));
+    assert_non_null(strstr(out, "pubkey:   " PUB32_HEX));
 }
 
 static void test_pub_raw_bytes_only(void **state)
@@ -185,8 +206,9 @@ static void test_pub_raw_bytes_only(void **state)
                              EJWT_FX_PASSPHRASE, out, sizeof out, &n, NULL),
                      HEM_KEYS_OK);
     /* Exactly the material bytes — no prose, no trailing newline. */
-    assert_int_equal((int)n, 4);
+    assert_int_equal((int)n, 32);
     assert_memory_equal(out, raw, 4);
+    assert_int_equal((unsigned char)out[31], 0x2b);
 }
 
 static void test_pub_cert_der(void **state)
@@ -198,7 +220,7 @@ static void test_pub_cert_der(void **state)
                              EJWT_FX_PASSPHRASE, out, sizeof out, NULL, NULL),
                      HEM_KEYS_OK);
     assert_non_null(strstr(out, "family:   CERT"));
-    assert_non_null(strstr(out, "der:      BAULDA=="));
+    assert_non_null(strstr(out, "der:      " EHEM_FX_LEAF_B64));
 }
 
 static void test_pub_symmetric_no_material(void **state)
@@ -247,14 +269,18 @@ static void test_pub_not_found(void **state)
     FILE *out = tmpfile();
     FILE *errf = tmpfile();
     hem_keys_pub_opts o;
-    char err_buf[512];
+    char err_buf[2048];
 
     assert_non_null(fake);
     assert_non_null(out);
     assert_non_null(errf);
     set_now(EJWT_FX_NOW);
     push_login(fake);
+    /* Firmware 1.3.x: no record → 404 (empty body); 406 = a storage /
+     * CRC failure; 409 = a state refusal. One cached token serves all. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
 
     ehem_ctx *ctx = ctx_with(fake);
     memset(&o, 0, sizeof o);
@@ -266,6 +292,19 @@ static void test_pub_not_found(void **state)
     assert_int_equal(hem_keys_pub_run(ctx, &o), HEM_KEYS_RUNTIME);
     slurp(errf, err_buf, sizeof err_buf);
     assert_non_null(strstr(err_buf, "key not found: " TEST_KID));
+
+    rewind(errf);
+    assert_int_equal(hem_keys_pub_run(ctx, &o), HEM_KEYS_RUNTIME);
+    slurp(errf, err_buf, sizeof err_buf);
+    assert_non_null(strstr(err_buf, "EHEM_ERR_DEVICE"));
+    assert_null(strstr(err_buf, "key not found"));
+
+    /* verifies: REQ-TOOL-032 - a 409 is the device-state exit 16. */
+    rewind(errf);
+    assert_int_equal(hem_keys_pub_run(ctx, &o), HEM_TOOL_EXIT_STATE);
+    slurp(errf, err_buf, sizeof err_buf);
+    assert_non_null(strstr(err_buf, "EHEM_ERR_STATE"));
+    assert_non_null(strstr(err_buf, "hem-tool status"));
 
     fclose(out);
     fclose(errf);

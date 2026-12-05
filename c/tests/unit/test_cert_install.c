@@ -3,7 +3,12 @@
  * offline through the fake transport.
  *
  * verifies: REQ-TOOL-003 (harvest → skip-if-current → install → reboot →
- *           verify; skip path, --force, one distinct exit code per failure mode)
+ *           verify; skip path, --force, one distinct exit code per failure
+ *           mode; firmware 1.3.1: a check-in that stored the delivered
+ *           certificate [newcrt "OK"] skips the install and only reboots,
+ *           one that refused it [newcrt "ERROR"] says so and installs it
+ *           explicitly; device error replies are 1.3.x empty bodies, a 409
+ *           install refusal keeps the install-failed code)
  *
  * The tool code under test (src/tools/hem-tool/cert_install.c, linked via
  * hem-tool-core) uses ONLY the public API; this test scripts the device + cloud
@@ -29,6 +34,7 @@
 #include "ejwt.h"             /* internal: base64url encoder for crafted tokens */
 #include "transport.h"        /* internal: ehem_http_method */
 #include "fake_transport.h"
+#include "tool_auth.h"
 #include "fixtures/ejwt_login_vector.h"
 #include "fixtures/cert_fixture.h"
 
@@ -40,8 +46,15 @@
     "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
     "\"jti\":\"" EJWT_FX_JTI "\",\"exp\":1700000060,\"lbl\":\"alice\"}"
 
-/* Leg-3 device check-in reply and a minimal post-reboot status. */
-static const char CI_OK[]      = "{\"status\":\"ok\",\"newcrt\":\"cert refreshed\"}";
+/* Leg-3 device check-in replies (firmware 1.3.x, SDK test_checkin.c):
+ * CI_OK - the device refused the delivered certificate (newcrt "ERROR"), so
+ * the explicit install runs; CI_STORED - firmware 1.3.1 stored it during
+ * the check-in (newcrt "OK" → cert_updated); CI_NO_CRT - no certificate
+ * delivered (no newcrt member). */
+static const char CI_OK[]      = "{\"status\":\"OK\",\"newcrt\":\"ERROR\"}";
+static const char CI_STORED[]  = "{\"status\":\"OK\",\"newcrt\":\"OK\","
+                                 "\"newfws\":\"\"}";
+static const char CI_NO_CRT[]  = "{\"status\":\"OK\"}";
 static const char STATUS_MIN[] =
     "{ \"ctx\": 2, \"fls_state\": 0, \"uptime\": 42, \"temp\": 40 }";
 static const char INSTALL_OK[] = "{\"updated\":true,\"reboot_required\":true}";
@@ -252,7 +265,7 @@ static void test_no_chain(void **state)
     assert_non_null(fake);
     push(fake, 200, EHEM_FX_CHECK_NO_CSN);
     push(fake, 200, EHEM_FX_CHECKED_NO_NEWCRT);
-    push(fake, 200, CI_OK);
+    push(fake, 200, CI_NO_CRT);
 
     cap out, err;
     cap_open(&out); cap_open(&err);
@@ -275,7 +288,7 @@ static void test_already_current_no_chain(void **state)
     assert_non_null(fake);
     push(fake, 200, EHEM_FX_CHECK_CSN_OTHER);      /* device has a serial... */
     push(fake, 200, EHEM_FX_CHECKED_NO_NEWCRT);    /* ...but no chain delivered */
-    push(fake, 200, CI_OK);
+    push(fake, 200, CI_NO_CRT);
 
     cap out, err;
     cap_open(&out); cap_open(&err);
@@ -294,7 +307,7 @@ static void test_checkin_failed(void **state)
     set_now(EJWT_FX_NOW);
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push(fake, 500, "boom");
+    push(fake, 500, NULL);
 
     cap out, err;
     cap_open(&out); cap_open(&err);
@@ -354,7 +367,7 @@ static void test_auth_failed(void **state)
     assert_non_null(fake);
     push_checkin(fake, EHEM_FX_CHECK_CSN_OTHER);
     push(fake, 200, CHALLENGE_JSON);
-    push(fake, 401, "{\"error\":\"bad passphrase\"}");   /* token POST rejected */
+    push(fake, 401, NULL);                              /* token POST rejected */
 
     cap out, err;
     cap_open(&out); cap_open(&err);
@@ -365,24 +378,111 @@ static void test_auth_failed(void **state)
     fake_transport_free(fake);
 }
 
-/* Device rejects the certificate (HTTP 400) → distinct exit. */
+/* Device rejects the certificate (HTTP 400, firmware 1.3.x: an empty body;
+ * SDK 2.0 EHEM_ERR_ARG with http_status 400) → distinct exit 7; a 409 (busy
+ * / a concurrent configuration save) is the device-state exit 16, not 7.
+ * verifies: REQ-TOOL-032 (cert-install's step codes do not absorb a state
+ * refusal), REQ-TOOL-037 (a device 400 is no usage error) */
 static void test_install_rejected(void **state)
+{
+    (void)state;
+    static const long statuses[] = { 400, 409 };
+    for (size_t k = 0; k < 2; k++) {
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_checkin(fake, EHEM_FX_CHECK_CSN_OTHER);
+        push_auth(fake);
+        push(fake, statuses[k], NULL);
+
+        cap out, err;
+        cap_open(&out); cap_open(&err);
+        assert_int_equal(run(fake, EJWT_FX_PASSPHRASE, 0, 0, 5, &out, &err),
+                         statuses[k] == 400 ? HEM_CERT_INSTALL_FAILED
+                                            : HEM_TOOL_EXIT_STATE);
+        assert_int_equal((int)fake_transport_request_count(fake), 6);
+        assert_non_null(strstr(cap_str(&err), statuses[k] == 400
+                                              ? "EHEM_ERR_ARG"
+                                              : "EHEM_ERR_STATE"));
+        cap_close(&out); cap_close(&err);
+        fake_transport_free(fake);
+    }
+}
+
+/* Firmware 1.3.1 stored the delivered certificate during the check-in
+ * (newcrt "OK"): no install request - login, reboot, poll, verify only. */
+static void test_checkin_stored_reboots_only(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_checkin(fake, EHEM_FX_CHECK_CSN_OTHER);
+    push(fake, 200, EHEM_FX_CHECK_CSN_OTHER);
+    push(fake, 200, EHEM_FX_CHECKED_WITH_NEWCRT);
+    push(fake, 200, CI_STORED);
     push_auth(fake);
-    push(fake, 400, "{\"error\":\"invalid certificate\"}");
+    push(fake, 200, NULL);                         /* /api/system/reboot */
+    push(fake, 200, STATUS_MIN);
 
     cap out, err;
     cap_open(&out); cap_open(&err);
     assert_int_equal(run(fake, EJWT_FX_PASSPHRASE, 0, 0, 5, &out, &err),
-                     HEM_CERT_INSTALL_FAILED);
-    assert_int_equal((int)fake_transport_request_count(fake), 6);
+                     HEM_CERT_OK);
+    /* checkin(3) + auth(2) + reboot + status = 7; no /api/system/config. */
+    assert_int_equal((int)fake_transport_request_count(fake), 7);
+    for (size_t i = 0; i < 7; i++) {
+        assert_string_not_equal(fake_transport_request(fake, i)->path,
+                                "/api/system/config");
+    }
+    assert_string_equal(fake_transport_request(fake, 5)->path,
+                        "/api/system/reboot");
+    const char *o = cap_str(&out);
+    assert_non_null(strstr(o, "stored the delivered certificate during the "
+                              "check-in"));
+    assert_null(strstr(o, "installing the new certificate"));
+    assert_non_null(strstr(o, "certificate rotated"));
+    assert_non_null(strstr(o, EHEM_FX_OTHER_SERIAL " -> " EHEM_FX_LEAF_SERIAL));
     cap_close(&out); cap_close(&err);
     fake_transport_free(fake);
+}
+
+/* The check-in delivered a chain the device refused (newcrt "ERROR"): the
+ * tool says so and installs it explicitly; a reply WITHOUT newcrt (no
+ * verdict) installs it without that line. */
+static void test_checkin_refused_installs(void **state)
+{
+    (void)state;
+    static const char *const legs3[] = { CI_OK, CI_NO_CRT };
+    for (size_t k = 0; k < 2; k++) {
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push(fake, 200, EHEM_FX_CHECK_CSN_OTHER);
+        push(fake, 200, EHEM_FX_CHECKED_WITH_NEWCRT);
+        push(fake, 200, legs3[k]);
+        push_auth(fake);
+        push(fake, 200, INSTALL_OK);
+        push(fake, 200, NULL);
+        push(fake, 200, STATUS_MIN);
+
+        cap out, err;
+        cap_open(&out); cap_open(&err);
+        assert_int_equal(run(fake, EJWT_FX_PASSPHRASE, 0, 0, 5, &out, &err),
+                         HEM_CERT_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 8);
+        assert_string_equal(fake_transport_request(fake, 5)->path,
+                            "/api/system/config");
+        const char *o = cap_str(&out);
+        if (k == 0) {
+            assert_non_null(strstr(o, "the device refused the delivered "
+                                      "certificate during the check-in (ERROR)"));
+        } else {
+            assert_null(strstr(o, "refused"));
+        }
+        assert_non_null(strstr(o, "installing the new certificate"));
+        cap_close(&out); cap_close(&err);
+        fake_transport_free(fake);
+    }
 }
 
 /* Reboot request fails → distinct exit. */
@@ -395,7 +495,7 @@ static void test_reboot_failed(void **state)
     push_checkin(fake, EHEM_FX_CHECK_CSN_OTHER);
     push_auth(fake);
     push(fake, 200, INSTALL_OK);
-    push(fake, 403, "{\"error\":\"not allowed\"}");   /* reboot: 403, no retry */
+    push(fake, 403, NULL);                        /* reboot: 403, no retry */
 
     cap out, err;
     cap_open(&out); cap_open(&err);
@@ -465,6 +565,8 @@ int main(void)
         cmocka_unit_test(test_no_passphrase),
         cmocka_unit_test(test_auth_failed),
         cmocka_unit_test(test_install_rejected),
+        cmocka_unit_test(test_checkin_stored_reboots_only),
+        cmocka_unit_test(test_checkin_refused_installs),
         cmocka_unit_test(test_reboot_failed),
         cmocka_unit_test(test_device_timeout),
         cmocka_unit_test(test_insecure_verify_skipped),

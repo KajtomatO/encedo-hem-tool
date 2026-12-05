@@ -2,14 +2,50 @@
 # dev — the developer helper of the C implementation (run from c/).
 #
 #   ./dev build [--clang] [--wolfssl] [--asan]   configure + build (Debug)
-#   ./dev test  [unit|it|all] [--clang] [--wolfssl] [--asan] [-d]
+#   ./dev test  [unit|it|disposable|physical|all] [--clang] [--wolfssl]
+#               [--asan] [-d] [--virtual | --playground]
 #                                               unit: offline; it: the live
-#                                               suite (sources ../hem.env or
-#                                               ./hem.env; -d adds disruptive)
+#                                               `integration` label (sources
+#                                               ../hem.env or ./hem.env; -d
+#                                               adds `disruptive`);
+#                                               disposable: reboot / defrag /
+#                                               wipe + re-init of the
+#                                               --playground module (refused
+#                                               without --playground);
+#                                               physical: cert-install on the
+#                                               physical unit (attended)
+#   ./dev playground up [--policy LIST] | down | status
+#                                               a local hem-playground module
+#                                               started the CI `live` way
 #   ./dev ci                                    unit suite with gcc and clang
-#   ./dev tool <args...>                        build, then run hem-tool with
+#   ./dev tool [--virtual | --playground] <args...>
+#                                               build, then run hem-tool with
 #                                               the device credentials sourced
-#   ./dev clean                                 remove the build trees
+#   ./dev clean                                 remove the build trees (not
+#                                               build-playground)
+#
+# --virtual (test it|all, tool): target the virtual HEM - VIRTUAL_EHEM_URL /
+#   VIRTUAL_EHEM_PASSPHRASE (the environment's, else hem.env's) become
+#   EHEM_TEST_URL / EHEM_TEST_PASSPHRASE and EHEM_URL / EHEM_PASSPHRASE,
+#   overriding hem.env's physical unit. Not with -d (the disruptive suite
+#   stays on the physical unit). The passphrase is never printed.
+#
+# --playground (test it|disposable|all, tool): target the local module of
+#   `./dev playground up` - https://test.localhost, its Caddy root as the CA,
+#   its generated passphrase (read from its 0600 file, never printed), no
+#   request pacing and one attempt per test, as in CI (REQ-PKG-005).
+#
+# playground: HEM_PLAYGROUND_SRC (default ../../hem-playground, a checkout at
+#   the commit .github/workflows/c-ci.yml pins; its tracked files are copied,
+#   so its .env / compose.override.yaml stay out) or, when absent, a clone of
+#   github.com/encedo/hem-playground at that commit; the copy, the generated
+#   .env, the passphrase and master-secret files live in HEM_PLAYGROUND_WORK
+#   (default build-playground/, git-ignored). Compose project
+#   HEM_PLAYGROUND_PROJECT (default hemtool-pg), image hemtool-pg-app:<pin>;
+#   the user's own playground project, images and volumes are not touched.
+#   The module is initialised with hem-tool's own init-device over
+#   http://test.localhost (--policy LIST, default none); Caddy serves it over
+#   HTTPS. Docker through `sg docker` when the session lacks the group.
 #
 # Build trees: build (gcc), build-clang, build-wolfssl, build-asan (and
 # combinations). The SDK comes from the submodule sdk/ (HEM_TOOL_SDK_MODE=
@@ -27,9 +63,20 @@ CC_CHOICE=gcc
 BACKEND=openssl
 ASAN=0
 DISRUPTIVE=0
+VIRTUAL=0
+PLAYGROUND=0
+PG_POLICY=none
 ARGS=()
+expect_policy=0
 for a in "$@"; do
+  if [[ $expect_policy == 1 ]]; then
+    PG_POLICY=$a; expect_policy=0; continue
+  fi
   case $a in
+    --virtual) VIRTUAL=1 ;;
+    --playground) PLAYGROUND=1 ;;
+    --policy)  expect_policy=1 ;;
+    --policy=*) PG_POLICY=${a#--policy=} ;;
     --clang)   CC_CHOICE=clang ;;
     --gcc)     CC_CHOICE=gcc ;;
     --wolfssl) BACKEND=wolfssl ;;
@@ -39,7 +86,9 @@ for a in "$@"; do
     *)         ARGS+=("$a") ;;
   esac
 done
+[[ $expect_policy == 0 ]] || die "--policy needs a value (none, or a comma list of raw_ecdh_enabled, pubkey_in_search, pubkey_in_list)"
 set -- "${ARGS[@]+"${ARGS[@]}"}"
+[[ $VIRTUAL == 0 || $PLAYGROUND == 0 ]] || die "--virtual and --playground name different modules - give one"
 
 build_dir() {
   local d=build
@@ -73,16 +122,311 @@ source_hem_env() {
   fi
 }
 
+# select_virtual_target: `--virtual` (modeled on the SDK's dev). Runs AFTER
+# source_hem_env, so it wins over hem.env's EHEM_* values. VIRTUAL_EHEM_URL /
+# VIRTUAL_EHEM_PASSPHRASE come from the environment, else from the first
+# hem.env found (without touching the other variables already set). Prints
+# variable names only - never a URL or a passphrase.
+select_virtual_target() {
+  local env_url="${VIRTUAL_EHEM_URL:-}" env_pass="${VIRTUAL_EHEM_PASSPHRASE:-}"
+  local f v
+  if [[ -z $env_url || -z $env_pass ]]; then
+    for f in ./hem.env ../hem.env ../../encedo-hem-c-api/hem.env; do
+      if [[ -f $f ]]; then
+        # Read only the two VIRTUAL_* values: source in a subshell and print
+        # them NUL-separated, so nothing else in hem.env is changed here.
+        local vals=()
+        # shellcheck disable=SC1090  # hem.env: a path chosen at run time
+        mapfile -d '' -t vals < <(set -a; . "$f" >/dev/null 2>&1; \
+          printf '%s\0%s\0' "${VIRTUAL_EHEM_URL:-}" "${VIRTUAL_EHEM_PASSPHRASE:-}")
+        [[ -n $env_url ]]  || env_url="${vals[0]:-}"
+        [[ -n $env_pass ]] || env_pass="${vals[1]:-}"
+        log "--virtual: read VIRTUAL_EHEM_* from $f"
+        break
+      fi
+    done
+  fi
+  [[ -n $env_url ]] || die "--virtual: VIRTUAL_EHEM_URL is set neither in the environment nor in hem.env"
+  export EHEM_TEST_URL="$env_url" EHEM_URL="$env_url"
+  if [[ -n $env_pass ]]; then
+    export EHEM_TEST_PASSPHRASE="$env_pass" EHEM_PASSPHRASE="$env_pass"
+  else
+    # Never hand another target's passphrase to the virtual HEM.
+    unset EHEM_TEST_PASSPHRASE EHEM_PASSPHRASE
+    log "--virtual: VIRTUAL_EHEM_PASSPHRASE is unset - authenticated live tests skip, hem-tool asks for the passphrase on the terminal"
+  fi
+  for v in EHEM_TEST_CACERT EHEM_TEST_INSECURE EHEM_TEST_HOSTNAME EHEM_CHECKIN_URL; do
+    if [[ -n ${!v:-} ]]; then
+      log "--virtual: $v is set and applies to the virtual HEM too (unset it if it describes another target)"
+    fi
+  done
+  log "target: the virtual HEM (VIRTUAL_EHEM_URL)"
+}
+
+# --- the local playground module (REQ-PKG-005's module, by hand) ----------
+
+PG_WORK="${HEM_PLAYGROUND_WORK:-$PWD/build-playground}"
+PG_PROJECT="${HEM_PLAYGROUND_PROJECT:-hemtool-pg}"
+PG_URL=https://test.localhost
+PG_HOST=test.localhost
+
+# The hem-playground commit the CI `live` job pins - one source of truth.
+pg_pin() {
+  local pin
+  pin=$(sed -n -E 's/^[[:space:]]+ref:[[:space:]]+([0-9a-f]{40})[[:space:]]*$/\1/p' \
+          ../.github/workflows/c-ci.yml | head -n 1)
+  [[ -n $pin ]] || die "cannot read the hem-playground pin from .github/workflows/c-ci.yml"
+  printf '%s' "$pin"
+}
+
+# docker, through `sg docker` when this session lacks the group.
+dk() {
+  if docker info >/dev/null 2>&1; then
+    docker "$@"
+  elif command -v sg >/dev/null 2>&1; then
+    sg docker -c "$(printf '%q ' docker "$@")"
+  else
+    die "docker is not usable by this user"
+  fi
+}
+
+# docker compose on the work copy, the own project, the own image tag.
+pg_compose() {
+  dk compose --project-name "$PG_PROJECT" --project-directory "$PG_WORK/hem-playground" \
+    -f "$PG_WORK/hem-playground/compose.yaml" -f "$PG_WORK/hemtool.compose.yaml" "$@"
+}
+
+pg_is_up() {
+  [[ -f $PG_WORK/hemtool.compose.yaml ]] &&
+    [[ -n $(pg_compose ps -q caddy 2>/dev/null) ]]
+}
+
+# The work copy is deleted by up / down: refuse when it is, contains or
+# lies inside the source checkout (HEM_PLAYGROUND_WORK pointed at the
+# checkout's parent would otherwise delete the user's hem-playground).
+pg_work_check() {
+  local src="${HEM_PLAYGROUND_SRC:-../../hem-playground}" a b
+  a=$(realpath -m -- "$PG_WORK/hem-playground")
+  b=$(realpath -m -- "$src")
+  if [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]; then
+    die "the playground work copy $a overlaps HEM_PLAYGROUND_SRC $b (it is deleted by up / down) - set HEM_PLAYGROUND_WORK elsewhere"
+  fi
+}
+
+# The work copy of hem-playground at the pin: the tracked files of
+# HEM_PLAYGROUND_SRC (submodules included), else a fresh clone.
+pg_fetch() {
+  local pin=$1 src="${HEM_PLAYGROUND_SRC:-../../hem-playground}" head
+  local dst="$PG_WORK/hem-playground"
+  pg_work_check
+  rm -rf "$dst"
+  mkdir -p "$dst"
+  if [[ -d $src/.git || -f $src/.git ]]; then
+    head=$(git -C "$src" rev-parse HEAD)
+    if [[ $head != "$pin" ]]; then
+      [[ ${HEM_PLAYGROUND_ANY_COMMIT:-} == 1 ]] ||
+        die "$src is at $head, the CI pins $pin (check it out, or HEM_PLAYGROUND_ANY_COMMIT=1)"
+      log "warning: $src is at $head, not the CI pin $pin"
+    fi
+    [[ -n $(ls -A "$src/manager" 2>/dev/null) ]] ||
+      die "$src/manager is empty - run: git -C $src submodule update --init --recursive manager"
+    log "copying the tracked files of $src (its .env / override stay out)"
+    git -C "$src" ls-files -z --recurse-submodules |
+      (cd "$src" && tar --null -T - -cf -) | tar -xf - -C "$dst"
+  else
+    log "cloning github.com/encedo/hem-playground at $pin"
+    git clone --quiet https://github.com/encedo/hem-playground.git "$dst"
+    git -C "$dst" -c advice.detachedHead=false checkout --quiet "$pin"
+    git -C "$dst" -c "url.https://github.com/.insteadOf=git@github.com:" \
+        -c protocol.file.allow=never submodule update --init --recursive manager
+  fi
+}
+
+pg_up() {
+  local pin tag code _
+  pin=$(pg_pin)
+  tag="hemtool-pg-app:${pin:0:7}"
+  hem_tool_policy_check "$PG_POLICY"
+  if pg_is_up; then
+    log "the playground is up already (project $PG_PROJECT) - './dev playground down' first for a fresh one"
+    return 0
+  fi
+  if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq '^(127\.0\.0\.1|0\.0\.0\.0|\[::\]|\*):(80|443)$'; then
+    die "127.0.0.1:80 or :443 is taken (another playground or server?) - the module needs both"
+  fi
+  configure_and_build >&2
+  mkdir -p "$PG_WORK"
+  rm -rf "$PG_WORK/secrets"
+  mkdir -m 700 "$PG_WORK/secrets"
+  pg_fetch "$pin"
+
+  log "generating the module's .env (session secret, data key, a test-only attestation pair)"
+  (
+    umask 077
+    cd "$PG_WORK/hem-playground"
+    openssl ecparam -name prime256v1 -genkey -noout -out "$PG_WORK/secrets/att.key" 2>/dev/null
+    openssl req -new -x509 -key "$PG_WORK/secrets/att.key" -days 2 -sha256 \
+      -subj "/CN=hem-playground hem-tool dev attestation (test only)" \
+      -out "$PG_WORK/secrets/att.crt"
+    {
+      echo "SESSION_SECRET=$(openssl rand -hex 32)"
+      echo "PG_DATA_KEY=$(openssl rand -base64 32)"
+      echo "PG_ATT_KEY=$(openssl pkcs8 -topk8 -nocrypt -in "$PG_WORK/secrets/att.key" | base64 -w0)"
+      echo "PG_ATT_CERT=$(base64 -w0 "$PG_WORK/secrets/att.crt")"
+    } > .env
+  )
+  printf 'services:\n  app:\n    image: %s\n' "$tag" > "$PG_WORK/hemtool.compose.yaml"
+
+  log "checking the Compose model publishes on 127.0.0.1 only"
+  pg_compose config --format json | python3 -I -c '
+import json, sys
+m = json.load(sys.stdin)
+bad = []
+for name, svc in sorted(m.get("services", {}).items()):
+    if str(svc.get("network_mode", "")).startswith("host"):
+        bad.append(name + ": host networking")
+    ports = svc.get("ports") or []
+    if ports and name != "caddy":
+        bad.append(name + ": publishes ports")
+    for p in ports:
+        if p.get("host_ip") != "127.0.0.1":
+            bad.append(name + ": port " + str(p.get("published")) + " not on 127.0.0.1")
+if not m.get("services", {}).get("caddy", {}).get("ports"):
+    bad.append("caddy publishes nothing")
+for b in bad:
+    print("the Compose model is not loopback-only: " + b, file=sys.stderr)
+sys.exit(1 if bad else 0)
+' || die "refusing to start a module that is not loopback-only"
+
+  run pg_compose --progress plain build app >&2
+  run pg_compose pull --quiet redis caddy >&2
+  run pg_compose up -d >&2
+  code=000
+  for _ in $(seq 1 300); do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "$PG_URL/api/system/version" || true)
+    [[ $code == 200 ]] && break
+    sleep 0.2
+  done
+  [[ $code == 200 ]] || { pg_compose ps >&2; die "the module did not answer"; }
+  pg_compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$PG_WORK/caddy-root.crt" >/dev/null
+  log "the module answers; Caddy root: $PG_WORK/caddy-root.crt"
+
+  # The passphrase and the master secret: generated, 0600, never printed.
+  (
+    umask 077
+    openssl rand -base64 24 | tr -d '\n' > "$PG_WORK/secrets/pass"
+    openssl rand -hex 32 > "$PG_WORK/secrets/master"
+  )
+  log "initialising it with hem-tool's own init-device (policy $PG_POLICY) over http://$PG_HOST"
+  "$(build_dir)/hem-tool" --url "$PG_URL" --cacert "$PG_WORK/caddy-root.crt" status
+  EHEM_PASSPHRASE="$(cat "$PG_WORK/secrets/pass")" \
+    "$(build_dir)/hem-tool" --url "http://$PG_HOST" init-device \
+      --user "hem-tool dev playground" --email test@playground.local \
+      --hostname "$PG_HOST" --master-file "$PG_WORK/secrets/master" \
+      --policy "$PG_POLICY" 2>&1 | grep -v 'tls-recover' || true
+  EHEM_PASSPHRASE="$(cat "$PG_WORK/secrets/pass")" \
+    "$(build_dir)/hem-tool" --url "$PG_URL" --cacert "$PG_WORK/caddy-root.crt" config |
+    grep '^policy:' || die "the module did not initialise"
+  log "up: ./dev test it|disposable --playground, ./dev tool --playground <args>, ./dev playground down"
+}
+
+pg_down() {
+  local pin
+  pg_work_check
+  pin=$(pg_pin)
+  if [[ -f $PG_WORK/hemtool.compose.yaml && -d $PG_WORK/hem-playground ]]; then
+    # The Node server (PID 1) ignores SIGTERM: a short grace period.
+    run pg_compose down -v -t 1 >&2 || true
+  fi
+  dk image rm "hemtool-pg-app:${pin:0:7}" >/dev/null 2>&1 || true
+  rm -rf "$PG_WORK/secrets" "$PG_WORK/hem-playground" "$PG_WORK/caddy-root.crt" \
+         "$PG_WORK/hemtool.compose.yaml"
+  log "down: project $PG_PROJECT removed (containers, volumes, image, generated files)"
+}
+
+pg_status() {
+  if pg_is_up; then
+    pg_compose ps >&2
+    curl -sS --cacert "$PG_WORK/caddy-root.crt" "$PG_URL/api/system/status"; echo
+  else
+    log "no playground of project $PG_PROJECT is up"
+  fi
+}
+
+cmd_playground() {
+  case ${1:-} in
+    up)     pg_up ;;
+    down)   pg_down ;;
+    status) pg_status ;;
+    *) die "playground up [--policy LIST] | down | status" ;;
+  esac
+}
+
+# The policy list init-device takes - checked before anything starts.
+hem_tool_policy_check() {
+  local p parts=()
+  [[ $1 == none ]] && return 0
+  IFS=, read -r -a parts <<< "$1"
+  for p in "${parts[@]}"; do
+    case $p in
+      raw_ecdh_enabled|pubkey_in_search|pubkey_in_list) ;;
+      *) die "--policy: '$p' is none of raw_ecdh_enabled, pubkey_in_search, pubkey_in_list (or: none)" ;;
+    esac
+  done
+}
+
+# --playground: the local module's URL, CA and passphrase (from its file).
+select_playground_target() {
+  pg_is_up || die "--playground: no playground is up - ./dev playground up"
+  export EHEM_TEST_URL="$PG_URL" EHEM_URL="$PG_URL"
+  export EHEM_TEST_CACERT="$PG_WORK/caddy-root.crt"
+  EHEM_TEST_PASSPHRASE="$(cat "$PG_WORK/secrets/pass")"
+  EHEM_PASSPHRASE="$EHEM_TEST_PASSPHRASE"
+  export EHEM_TEST_PASSPHRASE EHEM_PASSPHRASE
+  export EHEM_TEST_PACE_MS=0 EHEM_TEST_REPEAT=1
+  unset EHEM_TEST_INSECURE EHEM_TEST_HOSTNAME EHEM_TEST_KDF_ITERS
+  log "target: the local playground module $PG_URL (project $PG_PROJECT)"
+}
+
+# A loopback URL: localhost, 127.0.0.1, [::1] or *.localhost, no userinfo,
+# query or fragment. A conservative pre-check: the tests' own guard
+# (disposable_env.h, libcurl's parser) decides.
+url_is_loopback() {
+  [[ $1 =~ ^https?://(localhost|127\.0\.0\.1|\[::1\]|[A-Za-z0-9.-]+\.localhost)(:[0-9]+)?(/[^?#@]*)?$ ]]
+}
+
 cmd_build() { configure_and_build; }
 
 cmd_test() {
   local what=${1:-unit}
+  if [[ ($VIRTUAL == 1 || $PLAYGROUND == 1) && ($what == unit || $what == physical) ]]; then
+    die "--virtual / --playground apply to test it|disposable|all and tool"
+  fi
+  if [[ $VIRTUAL == 1 && $DISRUPTIVE == 1 ]]; then
+    die "--virtual cannot be combined with -d: the disruptive suite runs on the physical unit only"
+  fi
+  if [[ $VIRTUAL == 1 && $what == disposable ]]; then
+    die "--virtual names the shared hosted module - the disposable suite runs on a local module the run created (--playground)"
+  fi
+  if [[ $what == disposable && $PLAYGROUND == 0 ]]; then
+    # Refused before anything is built or sent. Only --playground proves
+    # the module is one this helper created (pg_is_up: the hemtool-pg
+    # project holds the ports); a loopback URL alone may be a forwarded
+    # hosted module or the user's own playground, and dev never supplies
+    # the EHEM_TEST_DISPOSABLE opt-in for one.
+    die "the disposable suite wipes and re-initialises its module: only with --playground (./dev playground up) - refused"
+  fi
   configure_and_build
   local d; d=$(build_dir)
   case $what in
     unit) run ctest --test-dir "$d" -L unit --output-on-failure ;;
     it)
-      source_hem_env
+      if [[ $PLAYGROUND == 1 ]]; then
+        select_playground_target
+      else
+        source_hem_env
+        [[ $VIRTUAL == 1 ]] && select_virtual_target
+      fi
       [[ -n ${EHEM_TEST_URL:-} ]] || die "EHEM_TEST_URL is unset (no hem.env found)"
       # The dev HEM stalls under back-to-back load (the SDK's KNOWN-ISSUES):
       # pace the requests and retry a stalled test, as the SDK's dev does.
@@ -90,14 +434,27 @@ cmd_test() {
         run ctest --test-dir "$d" -L integration --output-on-failure --no-tests=ignore \
           --repeat "until-pass:${EHEM_TEST_REPEAT:-3}"
       if [[ $DISRUPTIVE == 1 ]]; then
-        EHEM_ALLOW_DISRUPTIVE=1 run ctest --test-dir "$d" -L disruptive --output-on-failure
+        EHEM_ALLOW_DISRUPTIVE=1 run ctest --test-dir "$d" -L disruptive --output-on-failure \
+          --no-tests=ignore
       fi ;;
-    all) cmd_test unit; cmd_test it ;;
-    *) die "unknown test selection: $what (unit | it | all)" ;;
+    disposable)
+      select_playground_target          # --playground only (checked above)
+      [[ -n ${EHEM_TEST_URL:-} ]] || die "EHEM_TEST_URL is unset - use --playground (./dev playground up)"
+      url_is_loopback "$EHEM_TEST_URL" ||
+        die "the disposable suite wipes and re-initialises its module: EHEM_TEST_URL must be a local (loopback) module the run created - refused"
+      EHEM_TEST_DISPOSABLE=1 EHEM_TEST_PACE_MS="${EHEM_TEST_PACE_MS:-0}" \
+        run ctest --test-dir "$d" -L disposable -V --output-on-failure --no-tests=error ;;
+    physical)
+      source_hem_env
+      [[ -n ${EHEM_TEST_URL:-} ]] || die "EHEM_TEST_URL is unset (no hem.env found)"
+      EHEM_ALLOW_DISRUPTIVE=1 run ctest --test-dir "$d" -L physical --output-on-failure ;;
+    all) VIRTUAL=0 PLAYGROUND=0 cmd_test unit; cmd_test it ;;
+    *) die "unknown test selection: $what (unit | it | disposable | physical | all)" ;;
   esac
 }
 
 cmd_ci() {
+  [[ $VIRTUAL == 0 && $PLAYGROUND == 0 ]] || die "--virtual / --playground apply to test it|disposable|all and tool"
   for cc in gcc clang; do
     CC_CHOICE=$cc
     log "unit suite with $cc ($BACKEND)"
@@ -106,19 +463,36 @@ cmd_ci() {
 }
 
 cmd_tool() {
-  configure_and_build
+  [[ $DISRUPTIVE == 0 ]] || die "-d applies to test it|all"
+  # The build's own output goes to stderr: stdout is hem-tool's alone, so
+  # `./dev tool sign KID --raw > sig` / `keys pub KID --raw` stay clean.
+  configure_and_build >&2
+  if [[ $PLAYGROUND == 1 ]]; then
+    select_playground_target >&2
+    run "$(build_dir)/hem-tool" --cacert "$EHEM_TEST_CACERT" "$@"
+    return
+  fi
   source_hem_env
+  [[ $VIRTUAL == 1 ]] && select_virtual_target
   run "$(build_dir)/hem-tool" "$@"
 }
 
-cmd_clean() { run rm -rf build build-*; }
+# The build trees - never build-playground (a running module's files).
+cmd_clean() {
+  local t
+  for t in build build-*; do
+    [[ -e $t && $t != build-playground ]] || continue
+    run rm -rf "$t"
+  done
+}
 
 case ${1:-help} in
   build) shift; cmd_build "$@" ;;
   test)  shift; cmd_test "$@" ;;
   ci)    shift; cmd_ci "$@" ;;
   tool)  shift; cmd_tool "$@" ;;
+  playground) shift; cmd_playground "$@" ;;
   clean) shift; cmd_clean ;;
-  help|-h|--help) sed -n '2,16p' "$0" ;;
-  *) die "unknown command: $1 (build | test | ci | tool | clean)" ;;
+  help|-h|--help) sed -n '2,52p' "$0" ;;
+  *) die "unknown command: $1 (build | test | ci | tool | playground | clean)" ;;
 esac

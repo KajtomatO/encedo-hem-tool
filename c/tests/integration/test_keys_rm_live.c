@@ -63,7 +63,7 @@ static int in_list(ehem_ctx *ctx, const char *kid)
     ehem_key_page *page = NULL;
     size_t i;
     int found = 0;
-    assert_int_equal(ehem_key_list_all(ctx, &page), EHEM_OK);
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
     for (i = 0; i < page->listed; i++) {
         if (strcmp(page->entries[i].kid, kid) == 0) {
             found = 1;
@@ -90,7 +90,7 @@ static void test_rm_label_prefix_removes(void **state)
     p.type = "ED25519";
 
     p.label = label_a;
-    rc = ehem_key_create(s->ctx, &p, kid_a);
+    rc = ehem_key_create(s->ctx, &p, kid_a, NULL);
     if (rc != EHEM_OK) {
         fail_msg("create A failed: %s (%s)", ehem_rc_str(rc),
                  ehem_last_error(s->ctx)->message);
@@ -98,7 +98,7 @@ static void test_rm_label_prefix_removes(void **state)
     ehem_test_track(&s->reg, kid_a);
 
     p.label = label_b;
-    rc = ehem_key_create(s->ctx, &p, kid_b);
+    rc = ehem_key_create(s->ctx, &p, kid_b, NULL);
     if (rc != EHEM_OK) {
         fail_msg("create B failed: %s (%s)", ehem_rc_str(rc),
                  ehem_last_error(s->ctx)->message);

@@ -8,6 +8,11 @@
  * (REQ-SYS-003 root cause): harvest the cloud-delivered chain (REQ-SYS-006),
  * skip if the device already serves it, otherwise authenticate, install
  * (REQ-SYS-004), reboot (REQ-SYS-005), wait for the device, and verify.
+ * Firmware 1.3.1 installs the delivered chain during the check-in itself
+ * (newcrt "OK" → ehem_checkin_info.cert_updated: stored, served after the
+ * next boot): then the install step is skipped and only the reboot, the
+ * wait and the verify run; the explicit install remains for a certificate
+ * the device refused at the check-in ("ERROR").
  *
  * The orchestration is factored out of main() so it can be driven offline
  * through the fake transport (a caller-supplied ehem_ctx) in a unit test — it
@@ -44,7 +49,8 @@ enum {
 #define HEM_CERT_DEFAULT_POLL_DELAY_MS 5000u
 
 typedef struct {
-    const char *passphrase;   /* --passphrase / EHEM_PASSPHRASE; NULL if none */
+    const char *passphrase;   /* EHEM_PASSPHRASE; NULL -> the prompt
+                               * (REQ-TOOL-067) when an install is needed */
     bool        mobile;       /* --mobile: push-confirm auth (REQ-TOOL-018) */
     int         force;        /* reinstall even if the device is already current */
     int         insecure;     /* ctx is in insecure TLS mode — verify can't prove */

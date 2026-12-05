@@ -1,5 +1,6 @@
 /*
- * random.c — hem-tool `random` subcommand: device hardware-RNG bytes.
+ * random.c — hem-tool `random` subcommand: device random bytes (the
+ * device DRBG, read without a key since SDK 2.0).
  *
  * implements: REQ-TOOL-010
  *
@@ -20,26 +21,14 @@
 
 #include "ehem/auth.h"
 #include "ehem/crypto.h"
-#include "ehem/keymgmt.h"
 
-#include "keys.h"   /* hem_tool_kid_ok, hem_tool_fprint_hex, report style */
+#include "keys.h"   /* hem_tool_fprint_hex, report style */
+#include "secret_out.h"   /* hem_tool_wipe */
 
 /* Print the last-error detail recorded on the context (mirrors sign.c). */
 static void report(FILE *err, ehem_ctx *ctx, ehem_rc rc, const char *what)
 {
-    const ehem_error *e = ehem_last_error(ctx);
-    fprintf(err, "error: %s: %s\n", what, ehem_rc_str(rc));
-    if (e != NULL) {
-        if (e->message != NULL && e->message[0] != '\0') {
-            fprintf(err, "  detail: %s\n", e->message);
-        }
-        if (e->http_status != 0) {
-            fprintf(err, "  http status: %ld\n", e->http_status);
-        }
-        if (e->device_payload != NULL) {
-            fprintf(err, "  device: %s\n", e->device_payload);
-        }
-    }
+    hem_tool_report(err, ctx, rc, what);   /* REQ-TOOL-037: a 400 says so */
 }
 
 /* Parse N: decimal digits only, 1..HEM_RANDOM_N_MAX. Returns 0 on failure. */
@@ -66,11 +55,8 @@ int hem_random_run(ehem_ctx *ctx, const hem_random_opts *o)
     FILE *out = (o->out != NULL) ? o->out : stdout;
     FILE *err = (o->err != NULL) ? o->err : stderr;
     static uint8_t buf[HEM_RANDOM_N_MAX];
-    char created_kid[EHEM_KID_HEX_SIZE];
-    const char *kid = o->kid;
     long n;
     ehem_rc rc;
-    ehem_rc del_rc = EHEM_OK;
 
     n = parse_count(o->count_arg);
     if (n <= 0) {
@@ -78,45 +64,26 @@ int hem_random_run(ehem_ctx *ctx, const hem_random_opts *o)
                 HEM_RANDOM_N_MAX);
         return HEM_RANDOM_USAGE;
     }
-    if (kid != NULL && !hem_tool_kid_ok(kid)) {
-        fprintf(err, "error: --kid must be exactly 32 hex chars\n");
-        return HEM_RANDOM_USAGE;
-    }
 
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, o->passphrase,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
     rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_RANDOM_USAGE : HEM_RANDOM_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_RANDOM_USAGE, HEM_RANDOM_RUNTIME);
     }
 
-    /* No --kid: transient EHEMTEST AES-128 key (REQ-OPS-002 keeps key
-     * creation OUT of the SDK; the tool owns the lifecycle). */
-    if (kid == NULL) {
-        ehem_key_create_params p;
-        memset(&p, 0, sizeof p);
-        p.type = "AES128";
-        p.label = "EHEMTEST hem-tool random";
-        rc = ehem_key_create(ctx, &p, created_kid);
-        if (rc != EHEM_OK) {
-            report(err, ctx, rc, "random (transient key create)");
-            return hem_tool_auth_exit(rc, err, HEM_RANDOM_RUNTIME);
-        }
-        kid = created_kid;
-    }
-
-    rc = ehem_random(ctx, kid, buf, (size_t)n);
-
-    /* The delete runs whether the harvest succeeded or not. */
-    if (kid == created_kid) {
-        del_rc = ehem_key_delete(ctx, created_kid);
-        if (del_rc != EHEM_OK) {
-            fprintf(err, "warning: could not delete the transient key %s - "
-                         "remove it with 'hem-tool keys rm'\n", created_kid);
-        }
-    }
-
+    /* GET /api/crypto/random/<n> (REQ-OPS-010): no key, any bearer - the
+     * login above gives the SDK its one keymgmt:search token. */
+    rc = ehem_random(ctx, buf, (size_t)n);
     if (rc != EHEM_OK) {
         report(err, ctx, rc, "random");
-        return hem_tool_auth_exit(rc, err, HEM_RANDOM_RUNTIME);
+        return hem_tool_fail_exit(ctx, rc, err, HEM_RANDOM_USAGE,
+                                  HEM_RANDOM_RUNTIME);
     }
 
     if (o->raw) {
@@ -128,7 +95,7 @@ int hem_random_run(ehem_ctx *ctx, const hem_random_opts *o)
         hem_tool_fprint_hex(out, buf, (size_t)n);
         fprintf(out, "\n");
     }
-    memset(buf, 0, (size_t)n);   /* entropy handed over; keep no copy */
+    hem_tool_wipe(buf, (size_t)n);   /* entropy handed over; keep no copy */
 
-    return (del_rc == EHEM_OK) ? HEM_RANDOM_OK : HEM_RANDOM_RUNTIME;
+    return HEM_RANDOM_OK;
 }

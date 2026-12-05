@@ -53,8 +53,11 @@ typedef struct {
  * `hem-tool recovery` (REQ-TOOL-023): probe → classify → remediate.
  *   1. healthy        → one check-in (RTC / clock drift), exit 0;
  *   2. expired cert   → ONE check-in (relaxed TLS); no chain → exit 3;
- *                       chain → cert-install (insecure leg) → verify under
- *                       the configured trust → exit 0;
+ *                       chain stored by that check-in (firmware 1.3.1,
+ *                       cert_updated) → reboot (insecure leg) → wait for
+ *                       the configured trust → exit 0; chain not stored →
+ *                       cert-install (insecure leg) → verify under the
+ *                       configured trust → exit 0;
  *   3. HTTPS down     → http answers with https:false → tls-recover
  *                       (provisioning cloud, REBOOTS) → exit 0;
  *   4. unreachable    → neither scheme answers → exit 4;

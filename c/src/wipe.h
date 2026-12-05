@@ -1,12 +1,13 @@
 /*
- * wipe.h — hem-tool `wipe-device` (factory reset with an unbypassable
- * confirmation).
+ * wipe.h — hem-tool `wipe-device` (the classic or the factory wipe, behind an
+ * unbypassable confirmation).
  *
- * implements: REQ-TOOL-022
+ * implements: REQ-TOOL-022, REQ-TOOL-035 (--factory)
  *
  * hem-tool-core: the CLI and the unit tests drive one code path, using ONLY
- * the public SDK API. ATTENDED-ONLY (REQ-TEST-007): there is no live test;
- * the attended run is the M10 gate.
+ * the public SDK API. Live: only on a module the run created - the
+ * `disposable` tests (tests/disposable/test_wipe_disposable.c, behind the
+ * SDK's REQ-TEST-010 guard); on a physical or shared module attended only.
  */
 #ifndef HEM_TOOL_WIPE_H
 #define HEM_TOOL_WIPE_H
@@ -33,6 +34,7 @@ enum {
 typedef struct {
     const char *passphrase;    /* login passphrase; NULL → HEM_WIPE_USAGE */
     bool        mobile;        /* --mobile → HEM_WIPE_USAGE (passphrase-only) */
+    int         factory;       /* --factory: the factory wipe (REQ-TOOL-035) */
     int         wait_back;     /* --wait: poll until the device answers again */
     unsigned    poll_attempts; /* 0 → HEM_WIPE_POLL_ATTEMPTS */
     unsigned    poll_delay_ms; /* delay between polls, VERBATIM (0 = none) */
@@ -42,20 +44,27 @@ typedef struct {
     FILE       *in;            /* confirmation input (NULL → stdin) */
     FILE       *out;           /* report + prompt (NULL → stdout) */
     FILE       *err;           /* diagnostics (NULL → stderr) */
+    bool        check_firmware; /* REQ-TOOL-031 after the local checks
+                                 * (hem_tool_firmware_gate) */
 } hem_wipe_opts;
 
 /*
  * `hem-tool wipe-device [--wait]` (REQ-TOOL-022):
  *   1. login (lazy) and read the device identity (ehem_system_config:
- *      hostname, devid, instanceid, user) — printed for the operator;
+ *      hostname, instanceid, user) — printed for the operator;
  *   2. the confirmation: the operator must type the device's HOSTNAME
  *      exactly; anything else aborts with HEM_WIPE_DECLINED and zero
  *      writes. There is deliberately no --yes;
- *   3. ehem_system_wipeout (REQ-SYS-014) — the device answers, then erases
- *      its configuration and restarts ~2 s later;
+ *   3. ehem_system_wipeout(EHEM_WIPE_CLASSIC, or EHEM_WIPE_FACTORY with
+ *      --factory) (REQ-SYS-014) — the device answers, then erases its
+ *      configuration and keys (factory: a PPA's internal disk too) and
+ *      restarts ~2 s later (with --wait the uptime is read over `probe`
+ *      first);
  *   4. with --wait: poll status (over `probe`, the http:// context) until
- *      the device has been seen DOWN and then answers again; report that it
- *      is uninitialised and point at init-device / recovery.
+ *      the device has restarted - seen DOWN and then answering again, or
+ *      answering with an uptime below the one read before (a restart
+ *      without a down gap: the virtual HEM; restart_wait.h); report that
+ *      it is uninitialised and point at init-device.
  */
 int hem_wipe_device_run(ehem_ctx *ctx, const hem_wipe_opts *o);
 

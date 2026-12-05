@@ -1,7 +1,7 @@
 /*
  * prompt.c — line prompts with a no-echo variant (see prompt.h).
  *
- * implements: REQ-TOOL-028
+ * implements: REQ-TOOL-028, REQ-TOOL-067 (the console behind any FILE)
  */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L   /* fileno, isatty, termios, sigaction */
@@ -12,7 +12,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#include <io.h>                   /* _isatty, _fileno */
+#include <io.h>                   /* _isatty, _fileno, _get_osfhandle */
 #else
 #include <signal.h>
 #include <termios.h>
@@ -42,10 +42,11 @@ static BOOL WINAPI restore_on_ctrl(DWORD type)
 static int echo_off(FILE *in)
 {
     DWORD mode;
-    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    /* The console handle behind `in`: stdin, or the CONIN$ the passphrase
+     * prompt of REQ-TOOL-067 opens. */
+    HANDLE h = (HANDLE)_get_osfhandle(_fileno(in));
 
-    if (_fileno(in) != _fileno(stdin) || h == NULL || h == INVALID_HANDLE_VALUE ||
-        !GetConsoleMode(h, &mode)) {
+    if (h == NULL || h == INVALID_HANDLE_VALUE || !GetConsoleMode(h, &mode)) {
         return 0;
     }
     g_con = h;

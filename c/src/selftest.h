@@ -26,6 +26,8 @@ typedef struct {
     bool        mobile;       /* --mobile: push-confirm auth (REQ-TOOL-018) */
     FILE       *out;          /* report (NULL → stdout) */
     FILE       *err;          /* diagnostics (NULL → stderr) */
+    bool        check_firmware; /* REQ-TOOL-031 after the local checks
+                                 * (hem_tool_firmware_gate) */
 } hem_selftest_opts;
 
 /*

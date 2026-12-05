@@ -5,9 +5,17 @@
  * verifies: REQ-TOOL-022 (declined / wrong-hostname confirmations → exit 3
  *           with zero device writes; the exact hostname → ONE wipeout POST;
  *           there is no --yes to skip the prompt; --mobile → exit 2 and
- *           missing passphrase → exit 2 with zero traffic; --wait polls the
- *           http:// probe until seen-down-then-back (exit 0) or exhaustion
- *           (exit 4); a failed wipeout maps to exit 1; the http URL helper)
+ *           missing passphrase → exit 2 with zero traffic; --wait reads the
+ *           uptime over the http:// probe before the wipe, then polls it
+ *           until the device is back - seen down then answering (a physical
+ *           device), or answering with a LOWER uptime and no down gap (the
+ *           virtual HEM) - exit 0, or exhaustion (exit 4); an uptime
+ *           before below 10 s is first settled to 10 s so a new boot's
+ *           first answer can still be lower; an unreadable
+ *           uptime leaves only the down-then-back shape; a failed wipeout
+ *           (403, 409 busy) maps to exit 1; the banner names hostname,
+ *           instanceid and user - SDK 2.0 / firmware 1.3.x have no devid;
+ *           the http URL helper)
  *
  * ATTENDED-ONLY live verification (REQ-TEST-007): this file is the whole
  * automated coverage; the real wipe happens at the M10 gate.
@@ -28,17 +36,32 @@
 #include "ejwt.h"
 #include "transport.h"
 #include "fake_transport.h"
+#include "tool_auth.h"
 #include "fixtures/ejwt_login_vector.h"
 
 #define CHALLENGE_JSON \
     "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
     "\"jti\":\"" EJWT_FX_JTI "\",\"exp\":2000000000,\"lbl\":\"alice\"}"
 
+/* A firmware 1.3.x config (no devid). */
 static const char CONFIG_JSON[] =
-    "{\"devid\":\"3dfd39eb56787905\",\"hostname\":\"my.ence.do\","
-    "\"user\":\"usb C\",\"instanceid\":\"uuid-1\"}";
+    "{\"iat\":1790000000,\"uts\":1792900000,\"instanceid\":\"uuid-1\","
+    "\"eid\":\"2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs=\","
+    "\"user\":\"usb C\",\"email\":\"u@example.com\","
+    "\"hostname\":\"my.ence.do\",\"dnsd\":true,\"trusted_ts\":false,"
+    "\"trusted_backend\":true,\"allow_keysearch\":false,\"policy\":[],"
+    "\"origin\":\"*\",\"ctx\":0,\"genuine_id\":\"0123a5f61c9e2d4bee\"}";
+/* Status over http:// (firmware 1.3.x): the running instance (uptime
+ * 500 / 502) and the freshly wiped one (uptime 3, uninitialised). */
+static const char STATUS_OLD[] =
+    "{\"ctx\":0,\"uptime\":500,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
+    "\"https\":true}";
+static const char STATUS_OLD_LATER[] =
+    "{\"ctx\":0,\"uptime\":502,\"temp\":35,\"fls_state\":0,\"cc_mode\":0,"
+    "\"https\":true}";
 static const char STATUS_HTTP_ONLY[] =
-    "{\"ctx\":0,\"fls_state\":0,\"uptime\":3,\"temp\":35,\"https\":false}";
+    "{\"inited\":false,\"ctx\":0,\"uptime\":3,\"temp\":35,\"fls_state\":0,"
+    "\"cc_mode\":0,\"https\":false}";
 
 #define FAST_KDF_ITERS 1000
 
@@ -138,8 +161,9 @@ static void test_declined_and_wrong_hostname(void **state)
         assert_int_equal((int)fake_transport_request_count(fake), 3);
         char *text = slurp(out);
         assert_non_null(strstr(text, "my.ence.do"));
-        assert_non_null(strstr(text, "3dfd39eb56787905"));
-        assert_non_null(strstr(text, "uuid-1"));
+        assert_non_null(strstr(text, "instanceid: uuid-1"));
+        assert_non_null(strstr(text, "user:       usb C"));
+        assert_null(strstr(text, "devid"));
         assert_non_null(strstr(text, "aborted"));
         free(text);
         fclose(in);
@@ -174,7 +198,99 @@ static void test_confirmed_wipe(void **state)
     char *text = slurp(out);
     assert_non_null(strstr(text, "wipe accepted"));
     assert_non_null(strstr(text, "init-device"));
+    assert_non_null(strstr(text, "ABOUT TO WIPE THIS DEVICE"));
+    assert_non_null(strstr(text, "use\n--factory to erase those too"));
+    assert_null(strstr(text, "factory wipe accepted"));
     free(text);
+    fclose(in);
+    fclose(out);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* --factory (REQ-TOOL-035): the factory prompt text, then {"wipeout":
+ * "factory"}; "factory wipe accepted". A wrong hostname still declines.
+ * verifies: REQ-TOOL-035 */
+static void test_factory_wipe(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "f");
+    push(fake, 200, CONFIG_JSON);
+    push(fake, 200, NULL);
+    ehem_ctx *ctx = ctx_with(fake, "https://hem.local");
+    FILE *in = answer("my.ence.do\n");
+    FILE *out = tmpfile();
+    hem_wipe_opts o;
+    base_opts(&o, in, out, out);
+    o.factory = 1;
+
+    assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+                        "{\"wipeout\":\"factory\"}");
+    char *text = slurp(out);
+    assert_non_null(strstr(text, "ABOUT TO FACTORY-WIPE THIS DEVICE"));
+    assert_non_null(strstr(text, "FACTORY wipe: a PPA also formats its internal"));
+    /* verifies: REQ-TOOL-035 - the prompt names what the format takes. */
+    assert_non_null(strstr(text, "web UI"));
+    assert_non_null(strstr(text, "the TLS files"));
+    assert_non_null(strstr(text, "audit logs"));
+    assert_non_null(strstr(text, "EPA performs a classic wipe"));
+    assert_non_null(strstr(text, "factory wipe accepted"));
+    assert_null(strstr(text, "devid"));
+    free(text);
+    fclose(in);
+    fclose(out);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* verifies: REQ-TOOL-035 - a 409 to the factory wipe -> 16, a 400 -> 1
+     * with the device-rejection line. */
+    {
+        static const int st[] = { 409, 400 };
+        int k;
+        for (k = 0; k < 2; k++) {
+            fake = fake_transport_new();
+            push_login(fake, "f3");
+            push(fake, 200, CONFIG_JSON);
+            push(fake, st[k], NULL);
+            ctx = ctx_with(fake, "https://hem.local");
+            in = answer("my.ence.do\n");
+            out = tmpfile();
+            base_opts(&o, in, out, out);
+            o.factory = 1;
+            assert_int_equal(hem_wipe_device_run(ctx, &o),
+                             st[k] == 409 ? HEM_TOOL_EXIT_STATE
+                                          : HEM_WIPE_RUNTIME);
+            assert_string_equal(
+                (const char *)fake_transport_request(fake, 3)->body,
+                "{\"wipeout\":\"factory\"}");
+            text = slurp(out);
+            if (st[k] == 400) {
+                assert_non_null(strstr(text, "the device rejected the "
+                                             "request (HTTP 400)"));
+            }
+            free(text);
+            fclose(in);
+            fclose(out);
+            ehem_ctx_destroy(ctx);
+            fake_transport_free(fake);
+        }
+    }
+
+    /* Declined: no wipeout. */
+    fake = fake_transport_new();
+    push_login(fake, "f2");
+    push(fake, 200, CONFIG_JSON);
+    ctx = ctx_with(fake, "https://hem.local");
+    in = answer("other.host\n");
+    out = tmpfile();
+    base_opts(&o, in, out, out);
+    o.factory = 1;
+    assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_DECLINED);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
     fclose(in);
     fclose(out);
     ehem_ctx_destroy(ctx);
@@ -200,6 +316,12 @@ static void test_usage_rejections(void **state)
     assert_non_null(strstr(msg, "sub=\"U\""));
     free(msg);
 
+    /* verifies: REQ-TOOL-035 - --factory --mobile: exit 2, no traffic. */
+    base_opts(&o, in, err, err);
+    o.factory = 1;
+    o.mobile = true;
+    assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_USAGE);
+
     base_opts(&o, in, err, err);
     o.passphrase = NULL;
     assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_USAGE);
@@ -214,83 +336,184 @@ static void test_usage_rejections(void **state)
     fake_transport_free(fake);
 }
 
-/* A refused wipeout (403: e.g. a wrong role) → exit 1 with the detail. */
+/* A refused wipeout: 403 (e.g. a wrong role) → exit 1 with the detail; 409
+ * (software install / disk format in progress) → exit 16 with the state
+ * hint (REQ-TOOL-032).
+ * Firmware 1.3.x refusals carry an empty body. */
 static void test_wipeout_refused(void **state)
 {
     (void)state;
-    set_now(EJWT_FX_NOW);
-    ehem_transport *fake = fake_transport_new();
-    assert_non_null(fake);
-    push_login(fake, "w");
-    push(fake, 200, CONFIG_JSON);
-    push(fake, 403, "{\"error\":\"forbidden\"}");
-    ehem_ctx *ctx = ctx_with(fake, "https://hem.local");
-    FILE *in = answer("my.ence.do\n");
-    FILE *err = tmpfile();
-    hem_wipe_opts o;
-    base_opts(&o, in, err, err);
+    static const int statuses[] = { 403, 409 };
+    for (int k = 0; k < 2; k++) {
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "w");
+        push(fake, 200, CONFIG_JSON);
+        push(fake, statuses[k], NULL);
+        ehem_ctx *ctx = ctx_with(fake, "https://hem.local");
+        FILE *in = answer("my.ence.do\n");
+        FILE *err = tmpfile();
+        hem_wipe_opts o;
+        base_opts(&o, in, err, err);
 
-    assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_RUNTIME);
-    char *msg = slurp(err);
-    assert_non_null(strstr(msg, "wipeout"));
-    assert_non_null(strstr(msg, "403"));
-    free(msg);
-    fclose(in);
-    fclose(err);
-    ehem_ctx_destroy(ctx);
-    fake_transport_free(fake);
+        /* 403 → 1; 409 → the device-state exit 16 (REQ-TOOL-032). */
+        assert_int_equal(hem_wipe_device_run(ctx, &o),
+                         statuses[k] == 403 ? HEM_WIPE_RUNTIME
+                                            : HEM_TOOL_EXIT_STATE);
+        char *msg = slurp(err);
+        assert_non_null(strstr(msg, "wipeout"));
+        if (statuses[k] == 403) {
+            assert_non_null(strstr(msg, "403"));
+        } else {
+            assert_non_null(strstr(msg, "EHEM_ERR_STATE"));
+            assert_non_null(strstr(msg, "current state"));
+        }
+        assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+                            "{\"wipeout\":true}");
+        free(msg);
+        fclose(in);
+        fclose(err);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
 }
 
-/* --wait: the probe (http:// context) must see the device DOWN and then
- * answering again → exit 0 naming the http-only state; never back → 4. */
+/* One wipe with --wait whose probe context answers the scripted `rcs` /
+ * `bodies` (EHEM_OK + body = an answer, else down) in order: the first is
+ * the uptime read before the wipe. Returns the exit code; *probes = the
+ * probe requests sent; the text captured into `text` (caller frees). */
+static int wipe_wait(const ehem_rc *rcs, const char *const *bodies, int n,
+                     size_t *probes, char **text)
+{
+    ehem_transport *fake = fake_transport_new();
+    ehem_transport *pf = fake_transport_new();
+    assert_non_null(fake);
+    assert_non_null(pf);
+    set_now(EJWT_FX_NOW);
+    push_login(fake, "w");
+    push(fake, 200, CONFIG_JSON);
+    push(fake, 200, NULL);
+    for (int i = 0; i < n; i++) {
+        assert_int_equal(fake_transport_push_response(pf, rcs[i],
+                                                      rcs[i] == EHEM_OK ? 200 : 0,
+                                                      bodies[i]), 0);
+    }
+    ehem_ctx *ctx = ctx_with(fake, "https://hem.local");
+    ehem_ctx *probe = ctx_with(pf, "http://hem.local");
+    FILE *in = answer("my.ence.do\n");
+    FILE *out = tmpfile();
+    hem_wipe_opts o;
+    base_opts(&o, in, out, out);
+    o.wait_back = 1;
+    o.probe = probe;
+
+    int rc = hem_wipe_device_run(ctx, &o);
+    *text = slurp(out);
+    *probes = fake_transport_request_count(pf);
+    /* The wipe itself went over the main context. */
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    fclose(in);
+    fclose(out);
+    ehem_ctx_destroy(probe);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(pf);
+    fake_transport_free(fake);
+    return rc;
+}
+
+#define UP   EHEM_OK
+#define DOWN EHEM_ERR_UNREACHABLE
+
+/* --wait, a physical device: uptime 500 read before; after the wipe the old
+ * instance still answers (502, not lower: keep waiting), then it is down,
+ * then back → exit 0 naming the http-only state; never back → 4. */
 static void test_wait_back_and_timeout(void **state)
 {
     (void)state;
-    set_now(EJWT_FX_NOW);
-    for (int back = 1; back >= 0; back--) {
-        ehem_transport *fake = fake_transport_new();
-        ehem_transport *pf = fake_transport_new();
-        assert_non_null(fake);
-        assert_non_null(pf);
-        push_login(fake, "w");
-        push(fake, 200, CONFIG_JSON);
-        push(fake, 200, NULL);
-        /* probe: old instance still up, then down, down, then back (or not) */
-        assert_int_equal(fake_transport_push_response(pf, EHEM_OK, 200, STATUS_HTTP_ONLY), 0);
-        assert_int_equal(fake_transport_push_response(pf, EHEM_ERR_UNREACHABLE, 0, NULL), 0);
-        assert_int_equal(fake_transport_push_response(pf, EHEM_ERR_UNREACHABLE, 0, NULL), 0);
-        if (back) {
-            assert_int_equal(fake_transport_push_response(pf, EHEM_OK, 200, STATUS_HTTP_ONLY), 0);
-        } else {
-            assert_int_equal(fake_transport_push_response(pf, EHEM_ERR_UNREACHABLE, 0, NULL), 0);
-        }
-        ehem_ctx *ctx = ctx_with(fake, "https://hem.local");
-        ehem_ctx *probe = ctx_with(pf, "http://hem.local");
-        FILE *in = answer("my.ence.do\n");
-        FILE *out = tmpfile();
-        hem_wipe_opts o;
-        base_opts(&o, in, out, out);
-        o.wait_back = 1;
-        o.probe = probe;
+    size_t probes = 0;
+    char *text = NULL;
 
-        int rc = hem_wipe_device_run(ctx, &o);
-        char *text = slurp(out);
-        if (back) {
-            assert_int_equal(rc, HEM_WIPE_OK);
-            assert_non_null(strstr(text, "device back (https: no)"));
-        } else {
-            assert_int_equal(rc, HEM_WIPE_TIMEOUT);
-            assert_non_null(strstr(text, "did not answer again"));
-        }
-        assert_int_equal((int)fake_transport_request_count(pf), 4);
+    {
+        const ehem_rc rcs[] = { UP, UP, DOWN, DOWN, UP };
+        const char *const bodies[] = { STATUS_OLD, STATUS_OLD_LATER, NULL,
+                                       NULL, STATUS_HTTP_ONLY };
+        assert_int_equal(wipe_wait(rcs, bodies, 5, &probes, &text), HEM_WIPE_OK);
+        assert_non_null(strstr(text, "device back (https: no)"));
+        assert_int_equal((int)probes, 5);
         free(text);
-        fclose(in);
-        fclose(out);
-        ehem_ctx_destroy(probe);
-        ehem_ctx_destroy(ctx);
-        fake_transport_free(pf);
-        fake_transport_free(fake);
     }
+    {
+        /* poll_attempts = 4 after the uptime read: up, down, down, down. */
+        const ehem_rc rcs[] = { UP, UP, DOWN, DOWN, DOWN };
+        const char *const bodies[] = { STATUS_OLD, STATUS_OLD_LATER, NULL,
+                                       NULL, NULL };
+        assert_int_equal(wipe_wait(rcs, bodies, 5, &probes, &text),
+                         HEM_WIPE_TIMEOUT);
+        assert_non_null(strstr(text, "did not answer again"));
+        assert_int_equal((int)probes, 5);
+        free(text);
+    }
+}
+
+/* --wait, the virtual HEM: the new boot answers at once with a LOWER uptime
+ * (3 < 500) and no down gap → exit 0 after one wait probe. */
+static void test_wait_lower_uptime(void **state)
+{
+    (void)state;
+    size_t probes = 0;
+    char *text = NULL;
+    const ehem_rc rcs[] = { UP, UP };
+    const char *const bodies[] = { STATUS_OLD, STATUS_HTTP_ONLY };
+
+    assert_int_equal(wipe_wait(rcs, bodies, 2, &probes, &text), HEM_WIPE_OK);
+    assert_non_null(strstr(text, "device back (https: no)"));
+    assert_int_equal((int)probes, 2);
+    free(text);
+}
+
+/* --wait right after a restart (the virtual HEM, piped stdin): the uptime
+ * read before is 1 s, so the new boot's first answer (uptime 2) could never
+ * be lower. The wipe waits until the device has been up 10 s first (two
+ * settle probes: 4, 10), then the new boot's 2 is lower → exit 0, no down
+ * gap. */
+static void test_wait_settles_low_uptime(void **state)
+{
+    (void)state;
+    size_t probes = 0;
+    char *text = NULL;
+    static const char up1[] =
+        "{\"ctx\":0,\"uptime\":1,\"temp\":35,\"fls_state\":0,\"https\":true}";
+    static const char up4[] =
+        "{\"ctx\":0,\"uptime\":4,\"temp\":35,\"fls_state\":0,\"https\":true}";
+    static const char up10[] =
+        "{\"ctx\":0,\"uptime\":10,\"temp\":35,\"fls_state\":0,\"https\":true}";
+    static const char new2[] =
+        "{\"inited\":false,\"ctx\":0,\"uptime\":2,\"temp\":35,"
+        "\"fls_state\":0,\"https\":false}";
+    const ehem_rc rcs[] = { UP, UP, UP, UP };
+    const char *const bodies[] = { up1, up4, up10, new2 };
+
+    assert_int_equal(wipe_wait(rcs, bodies, 4, &probes, &text), HEM_WIPE_OK);
+    assert_non_null(strstr(text, "device back (https: no)"));
+    assert_int_equal((int)probes, 4);
+    free(text);
+}
+
+/* The uptime before the wipe could not be read: an immediate answer does
+ * not count (it may be the old instance) - only down-then-back does. */
+static void test_wait_uptime_unknown(void **state)
+{
+    (void)state;
+    size_t probes = 0;
+    char *text = NULL;
+    const ehem_rc rcs[] = { DOWN, UP, DOWN, UP };
+    const char *const bodies[] = { NULL, STATUS_HTTP_ONLY, NULL,
+                                   STATUS_HTTP_ONLY };
+
+    assert_int_equal(wipe_wait(rcs, bodies, 4, &probes, &text), HEM_WIPE_OK);
+    assert_int_equal((int)probes, 4);
+    free(text);
 }
 
 static void test_http_url(void **state)
@@ -312,7 +535,11 @@ int main(void)
         cmocka_unit_test(test_confirmed_wipe),
         cmocka_unit_test(test_usage_rejections),
         cmocka_unit_test(test_wipeout_refused),
+        cmocka_unit_test(test_factory_wipe),
         cmocka_unit_test(test_wait_back_and_timeout),
+        cmocka_unit_test(test_wait_lower_uptime),
+        cmocka_unit_test(test_wait_settles_low_uptime),
+        cmocka_unit_test(test_wait_uptime_unknown),
         cmocka_unit_test(test_http_url),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

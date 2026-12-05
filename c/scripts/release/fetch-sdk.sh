@@ -1,34 +1,37 @@
 #!/usr/bin/env bash
 #
 # fetch-sdk.sh — the SDK package the release binary is built against
-# (REQ-PKG-001/003): downloads encedo-hem-<version>-<os>-x86_64.{tar.gz|zip}
-# and SHA256SUMS from the SDK's GitHub release, verifies the archive against
+# (REQ-PKG-001/003): downloads encedo-hem-<label>-<os>-x86_64.{tar.gz|zip}
+# and SHA256SUMS from the SDK's GitHub release v<label>, verifies the archive against
 # the checksums, unpacks it into a NEW directory of its own and prints the
 # package's path (the CMAKE_PREFIX_PATH for HEM_TOOL_SDK_MODE=package).
 #
 # implements: REQ-PKG-001
 #
-#   scripts/release/fetch-sdk.sh [<version>] <linux|windows> <dir>
+#   scripts/release/fetch-sdk.sh [<label>] <linux|windows> <dir>
 #
-# <version> defaults to the pin in cmake/sdk-version.cmake — the only version
-# a release may use; CI and package.sh refuse any other.
+# <label> defaults to the pin's release label in cmake/sdk-version.cmake
+# (HEM_TOOL_SDK_TAG: X.Y.Z or X.Y.Z-rcN - an SDK release candidate builds as
+# its final version X.Y.Z, so the label, not the version, names the
+# download) — the only label a release may use; CI and package.sh refuse
+# any other version.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PIN="$(sed -n -E 's/^set\(HEM_TOOL_SDK_VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\).*/\1/p' "$ROOT/cmake/sdk-version.cmake")"
-[ -n "$PIN" ] || { echo "fetch-sdk.sh: cannot read HEM_TOOL_SDK_VERSION from cmake/sdk-version.cmake" >&2; exit 1; }
+PIN="$(sed -n -E 's/^set\(HEM_TOOL_SDK_TAG[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?)\).*/\1/p' "$ROOT/cmake/sdk-version.cmake")"
+[ -n "$PIN" ] || { echo "fetch-sdk.sh: cannot read HEM_TOOL_SDK_TAG from cmake/sdk-version.cmake" >&2; exit 1; }
 
 if [ "$#" -eq 2 ]; then
-  VERSION="$PIN"; OS="$1"; DIR="$2"
+  LABEL="$PIN"; OS="$1"; DIR="$2"
 else
-  VERSION="${1:?usage: fetch-sdk.sh [<version>] <linux|windows> <dir>}"; OS="${2:?linux|windows}"; DIR="${3:?dir}"
+  LABEL="${1:?usage: fetch-sdk.sh [<label>] <linux|windows> <dir>}"; OS="${2:?linux|windows}"; DIR="${3:?dir}"
 fi
 case "$OS" in linux) EXT=tar.gz ;; windows) EXT=zip ;; *) echo "fetch-sdk.sh: os must be linux or windows" >&2; exit 1 ;; esac
-[ "$VERSION" = "$PIN" ] || echo "fetch-sdk.sh: WARNING: $VERSION is not the pinned SDK version $PIN (package.sh will refuse it)" >&2
+[ "$LABEL" = "$PIN" ] || echo "fetch-sdk.sh: WARNING: $LABEL is not the pinned SDK label $PIN" >&2
 
 REPO="${HEM_SDK_REPO:-KajtomatO/encedo-hem-c-api}"
-BASE="https://github.com/$REPO/releases/download/v$VERSION"
-NAME="encedo-hem-$VERSION-$OS-x86_64"
+BASE="https://github.com/$REPO/releases/download/v$LABEL"
+NAME="encedo-hem-$LABEL-$OS-x86_64"
 
 if [ -e "$DIR" ] && [ -n "$(ls -A "$DIR")" ]; then
   echo "fetch-sdk.sh: $DIR exists and is not empty - downloads go into a directory of their own" >&2

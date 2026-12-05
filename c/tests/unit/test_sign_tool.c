@@ -9,7 +9,21 @@
  *           non-signing family → exit 1 naming the type with no sign
  *           request; empty/oversized message, unreadable --in, oversized
  *           --sigctx, missing kid/passphrase → exit 2 with no sign request;
- *           device 403/406 → exit 1)
+ *           device 400/403/404/406 → exit 1 - a device 400 is SDK 2.0's
+ *           EHEM_ERR_ARG with http_status 400, NOT a usage error, and says
+ *           "the device rejected the request" (REQ-TOOL-037); 404 names
+ *           the kid; 409 → exit 16 (REQ-TOOL-032). SDK 2.0 / firmware 1.3.x return ECDSA as raw r || s:
+ *           hem-tool re-encodes it as the DER its 1.x output carried
+ *           [fixed P-256 and P-521 vectors, cross-checked with
+ *           `openssl asn1parse`], EdDSA passes through. Scripted get replies
+ *           are firmware 1.3.x records [flag-set types]. Rev 3: --p1363
+ *           prints the raw r || s; --deterministic sends "det":true; the
+ *           five ML-DSA literals route to the ML-DSA operation with the
+ *           mode sent, an ML-DSA key without --alg signs pure ML-DSA with
+ *           no mode member; --p1363 on a non-ECDSA signature,
+ *           --deterministic with ML-DSA, --sigctx with ML-DSA-mu and a
+ *           HashML-DSA input of the wrong length → 2 with no sign
+ *           request.)
  *
  * Output captured via portable tmpfile(); login fixtures mirror test_keys.c.
  */
@@ -30,6 +44,7 @@
 #include "ejwt.h"
 #include "transport.h"
 #include "fake_transport.h"
+#include "tool_auth.h"
 #include "fixtures/ejwt_login_vector.h"
 
 #define CHALLENGE_JSON \
@@ -96,14 +111,30 @@ static size_t slurp(FILE *f, char *buf, size_t cap)
 
 #define TEST_KID "09bd0958e1499ecfd51ea62a3f49a84c"
 
-/* "BAULDA==" decodes to {0x04,0x05,0x0b,0x0c}. */
-static const char SIGN_RESP[] = "{\"sign\":\"BAULDA==\"}";
+/* A 64-byte Ed25519 signature: the bytes 0x40..0x7f. */
+#define ED_SIG_B64 "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+fw=="
+#define ED_SIG_HEX "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f" \
+                   "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
+static const char SIGN_RESP[] = "{\"sign\":\"" ED_SIG_B64 "\"}";
+
+/* A raw P-256 r || s (64 B): r = 0x80 0x01..0x1f (high bit set → a 0x00
+ * pad), s = 0x00 0x00 0x7f 0x20..0x3c (two leading zeros dropped). Its DER
+ * (69 B, short form), checked with `openssl asn1parse`. */
+#define P256_RAW_B64 "gAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8AAH8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PA=="
+#define P256_DER_B64 "MEMCIQCAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwIefyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8"
+#define P256_DER_HEX "3043022100800102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" \
+                     "021e7f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c"
+/* A raw P-521 r || s (132 B): r = 0x01 0xaa x65, s = 0x00 0x80 0x55 x64
+ * (the leading zero dropped, then a 0x00 pad for the high bit). Its DER
+ * (139 B) takes the long-form SEQUENCE length 0x81 0x88. */
+#define P521_RAW_B64 "AaqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAIBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV"
+#define P521_DER_B64 "MIGIAkIBqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqoCQgCAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVQ=="
 
 typedef struct run_result {
     int    ret;
-    char   out[512];
+    char   out[1024];
     size_t out_len;
-    char   err[512];
+    char   err[1024];
     size_t requests;
     char   last_body[512];   /* body of the LAST captured request ("" if none) */
 } run_result;
@@ -113,6 +144,9 @@ typedef struct run_result {
  * order after the login pair (when with_login). The message comes from a
  * tmpfile-backed `o->in` unless in_path is given.
  */
+/* The rev 3 flags for the next run_sign (reset after each run). */
+static int g_det, g_p1363;
+
 static void run_sign(run_result *r, int with_login,
                      const char *const *responses, size_t response_count,
                      const char *kid, const char *alg, const char *passphrase,
@@ -147,6 +181,9 @@ static void run_sign(run_result *r, int with_login,
     o.in_path = in_path;
     o.sigctx = sigctx;
     o.format = format;
+    o.deterministic = g_det != 0;
+    o.p1363 = g_p1363 != 0;
+    g_det = g_p1363 = 0;
     o.out = out;
     o.err = errf;
     o.in = in;
@@ -189,7 +226,7 @@ static void test_sign_explicit_alg_formats(void **state)
     run_sign(&r, 1, resp, 1, TEST_KID, "Ed25519", EJWT_FX_PASSPHRASE,
              msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
     assert_int_equal(r.ret, HEM_SIGN_OK);
-    assert_string_equal(r.out, "BAULDA==\n");
+    assert_string_equal(r.out, ED_SIG_B64 "\n");
     assert_int_equal((int)r.requests, 3);
     assert_string_equal(r.last_body,
                         "{\"kid\":\"" TEST_KID "\",\"msg\":\"AQID\","
@@ -199,14 +236,15 @@ static void test_sign_explicit_alg_formats(void **state)
     run_sign(&r, 1, resp, 1, TEST_KID, "Ed25519", EJWT_FX_PASSPHRASE,
              msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_HEX);
     assert_int_equal(r.ret, HEM_SIGN_OK);
-    assert_string_equal(r.out, "04050b0c\n");
+    assert_string_equal(r.out, ED_SIG_HEX "\n");
 
     /* Raw: exactly the signature bytes. */
     run_sign(&r, 1, resp, 1, TEST_KID, "Ed25519", EJWT_FX_PASSPHRASE,
              msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_RAW);
     assert_int_equal(r.ret, HEM_SIGN_OK);
-    assert_int_equal((int)r.out_len, 4);
-    assert_memory_equal(r.out, "\x04\x05\x0b\x0c", 4);
+    assert_int_equal((int)r.out_len, 64);
+    assert_memory_equal(r.out, "\x40\x41\x42\x43", 4);
+    assert_int_equal((unsigned char)r.out[63], 0x7f);
 }
 
 static void test_sign_sigctx_in_body(void **state)
@@ -232,8 +270,9 @@ static void test_sign_default_alg_lookup(void **state)
 
     /* ED25519 → Ed25519; the get rides the SAME token (login 2 + get + sign
      * = 4 requests, no second login). */
-    const char *ed[] = { "{\"type\":\"ED25519\",\"pubkey\":\"BAULDA==\","
-                         "\"updated\":1}", SIGN_RESP };
+    const char *ed[] = { "{\"created\":1,\"type\":\"ATT,PKEY,ExDSA,ED25519\","
+                         "\"label\":\"k\",\"updated\":1,"
+                         "\"pubkey\":\"" ED_SIG_B64 "\"}", SIGN_RESP };
     run_sign(&r, 1, ed, 2, TEST_KID, NULL, EJWT_FX_PASSPHRASE,
              msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
     assert_int_equal(r.ret, HEM_SIGN_OK);
@@ -241,13 +280,18 @@ static void test_sign_default_alg_lookup(void **state)
     assert_non_null(strstr(r.last_body, "\"alg\":\"Ed25519\""));
     assert_non_null(strstr(r.err, "note: using Ed25519"));
 
-    /* SECP256R1 → SHA256WithECDSA (bare get-form type string). */
-    const char *p256[] = { "{\"type\":\"SECP256R1\",\"pubkey\":\"BAULDA==\","
-                           "\"updated\":1}", SIGN_RESP };
+    /* ATT,PKEY,ECDH,ExDSA,SECP256R1 → SHA256WithECDSA; the device's raw
+     * r || s comes out as DER. */
+    const char *p256[] = { "{\"created\":1,"
+                           "\"type\":\"ATT,PKEY,ECDH,ExDSA,SECP256R1\","
+                           "\"label\":\"p\",\"updated\":1,"
+                           "\"pubkey\":\"AgECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g\"}",
+                           "{\"sign\":\"" P256_RAW_B64 "\"}" };
     run_sign(&r, 1, p256, 2, TEST_KID, NULL, EJWT_FX_PASSPHRASE,
              msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
     assert_int_equal(r.ret, HEM_SIGN_OK);
     assert_non_null(strstr(r.last_body, "\"alg\":\"SHA256WithECDSA\""));
+    assert_string_equal(r.out, P256_DER_B64 "\n");
 }
 
 static void test_sign_non_signing_family(void **state)
@@ -255,14 +299,15 @@ static void test_sign_non_signing_family(void **state)
     (void)state;
     run_result r;
     const uint8_t msg[3] = { 1, 2, 3 };
-    const char *x255[] = { "{\"type\":\"CURVE25519\",\"pubkey\":\"BAULDA==\","
-                           "\"updated\":1}" };
+    const char *x255[] = { "{\"created\":1,\"type\":\"ATT,PKEY,ECDH,CURVE25519\","
+                           "\"label\":\"x\",\"updated\":1,"
+                           "\"pubkey\":\"" ED_SIG_B64 "\"}" };
 
     run_sign(&r, 1, x255, 1, TEST_KID, NULL, EJWT_FX_PASSPHRASE,
              msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
     assert_int_equal(r.ret, HEM_SIGN_RUNTIME);
     /* Names the type; issued NO sign request (login 2 + get = 3). */
-    assert_non_null(strstr(r.err, "'CURVE25519'"));
+    assert_non_null(strstr(r.err, "'ATT,PKEY,ECDH,CURVE25519'"));
     assert_int_equal((int)r.requests, 3);
 }
 
@@ -332,73 +377,273 @@ static void test_sign_usage_errors(void **state)
     assert_int_equal((int)r.requests, 0);
 }
 
+/* One explicit-alg sign against a scripted device `status` (empty body,
+ * the firmware 1.3.x error shape); returns the exit code, captures err. */
+static int sign_device_status(long status, char *err_buf, size_t err_cap)
+{
+    const uint8_t msg[1] = { 0x41 };
+    ehem_transport *fake = fake_transport_new();
+    FILE *out = tmpfile(), *errf = tmpfile(), *in = msg_file(msg, 1);
+    hem_sign_opts o;
+    int ret;
+
+    assert_non_null(fake);
+    set_now(EJWT_FX_NOW);
+    push_login(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status,
+                                                  NULL), 0);
+    ehem_ctx *ctx = ctx_with(fake);
+    memset(&o, 0, sizeof o);
+    o.passphrase = EJWT_FX_PASSPHRASE;
+    o.kid = TEST_KID;
+    o.alg = "Ed25519";
+    o.format = HEM_SIGN_OUT_B64;
+    o.out = out; o.err = errf; o.in = in;
+    ret = hem_sign_run(ctx, &o);
+    slurp(errf, err_buf, err_cap);
+    fclose(out); fclose(errf); fclose(in);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+    return ret;
+}
+
 static void test_sign_device_errors(void **state)
 {
     (void)state;
-    const uint8_t msg[1] = { 0x41 };
-    run_result r;
+    char err[1024];
 
     /* 403 (wrong scope / sub M) → runtime failure. */
-    {
-        ehem_transport *fake = fake_transport_new();
-        FILE *out = tmpfile(), *errf = tmpfile(), *in = msg_file(msg, 1);
-        hem_sign_opts o;
-        assert_non_null(fake);
-        set_now(EJWT_FX_NOW);
-        push_login(fake);
-        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403,
-                                                      "{\"e\":1}"), 0);
-        ehem_ctx *ctx = ctx_with(fake);
-        memset(&o, 0, sizeof o);
-        o.passphrase = EJWT_FX_PASSPHRASE;
-        o.kid = TEST_KID;
-        o.alg = "Ed25519";
-        o.format = HEM_SIGN_OUT_B64;
-        o.out = out; o.err = errf; o.in = in;
-        r.ret = hem_sign_run(ctx, &o);
-        assert_int_equal(r.ret, HEM_SIGN_RUNTIME);
-        slurp(errf, r.err, sizeof r.err);
-        assert_non_null(strstr(r.err, "EHEM_ERR_SCOPE_DENIED"));
-        fclose(out); fclose(errf); fclose(in);
-        ehem_ctx_destroy(ctx);
-        fake_transport_free(fake);
-    }
+    assert_int_equal(sign_device_status(403, err, sizeof err), HEM_SIGN_RUNTIME);
+    assert_non_null(strstr(err, "EHEM_ERR_SCOPE_DENIED"));
 
-    /* 406 (kid not found / wrong key type / crypto failure) → runtime. */
-    {
-        ehem_transport *fake = fake_transport_new();
-        FILE *out = tmpfile(), *errf = tmpfile(), *in = msg_file(msg, 1);
-        hem_sign_opts o;
-        assert_non_null(fake);
-        set_now(EJWT_FX_NOW);
-        push_login(fake);
-        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-                                                      NULL), 0);
-        ehem_ctx *ctx = ctx_with(fake);
-        memset(&o, 0, sizeof o);
-        o.passphrase = EJWT_FX_PASSPHRASE;
-        o.kid = TEST_KID;
-        o.alg = "Ed25519";
-        o.format = HEM_SIGN_OUT_B64;
-        o.out = out; o.err = errf; o.in = in;
-        r.ret = hem_sign_run(ctx, &o);
-        assert_int_equal(r.ret, HEM_SIGN_RUNTIME);
-        fclose(out); fclose(errf); fclose(in);
-        ehem_ctx_destroy(ctx);
-        fake_transport_free(fake);
-    }
+    /* 400 (not an ExDSA key / alg does not fit the curve): SDK 2.0
+     * EHEM_ERR_ARG with http_status 400 - a runtime failure, not usage. */
+    assert_int_equal(sign_device_status(400, err, sizeof err), HEM_SIGN_RUNTIME);
+    assert_non_null(strstr(err, "http status: 400"));
+    /* verifies: REQ-TOOL-037 */
+    assert_non_null(strstr(err, "the device rejected the request (HTTP 400)"));
+
+    /* 404 (kid not found) → runtime, naming the kid. */
+    assert_int_equal(sign_device_status(404, err, sizeof err), HEM_SIGN_RUNTIME);
+    assert_non_null(strstr(err, "key not found: " TEST_KID));
+
+    /* 406 (the signing library failed) → runtime. */
+    assert_int_equal(sign_device_status(406, err, sizeof err), HEM_SIGN_RUNTIME);
+    assert_non_null(strstr(err, "EHEM_ERR_DEVICE"));
+
+    /* 409 (self-test failure / busy / repository not ready) → the
+     * device-state exit 16 with the state line (verifies: REQ-TOOL-032). */
+    assert_int_equal(sign_device_status(409, err, sizeof err), HEM_TOOL_EXIT_STATE);
+    assert_non_null(strstr(err, "hem-tool status"));
+    assert_non_null(strstr(err, "EHEM_ERR_STATE"));
+    assert_non_null(strstr(err, "current state"));
+}
+
+/* Explicit SHA512WithECDSA on a P-521 key: the 132-byte raw r || s comes
+ * out as the 139-byte DER with the long-form length, in base64, hex and raw. */
+static void test_sign_ecdsa_der_output(void **state)
+{
+    (void)state;
+    run_result r;
+    const char *resp[] = { "{\"sign\":\"" P521_RAW_B64 "\"}" };
+    const uint8_t msg[3] = { 1, 2, 3 };
+
+    run_sign(&r, 1, resp, 1, TEST_KID, "SHA512WithECDSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_string_equal(r.out, P521_DER_B64 "\n");
+    assert_int_equal((int)r.requests, 3);
+
+    run_sign(&r, 1, resp, 1, TEST_KID, "SHA512WithECDSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_RAW);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_int_equal((int)r.out_len, 139);
+    assert_memory_equal(r.out, "\x30\x81\x88\x02\x42\x01\xaa", 7);
+
+    /* P-256 in hex. */
+    const char *resp256[] = { "{\"sign\":\"" P256_RAW_B64 "\"}" };
+    run_sign(&r, 1, resp256, 1, TEST_KID, "SHA256WithECDSA",
+             EJWT_FX_PASSPHRASE, msg, sizeof msg, NULL, NULL,
+             HEM_SIGN_OUT_HEX);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_string_equal(r.out, P256_DER_HEX "\n");
+
+    /* A length that is no raw ECDSA signature passes through unchanged. */
+    const char *odd[] = { "{\"sign\":\"AQID\"}" };
+    run_sign(&r, 1, odd, 1, TEST_KID, "SHA256WithECDSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_HEX);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_string_equal(r.out, "010203\n");
+}
+
+/* hem_sign_ecdsa_der_max / hem_sign_ecdsa_raw_to_der on fixed vectors. */
+static void test_sign_ecdsa_der_vectors(void **state)
+{
+    (void)state;
+    uint8_t raw[132], der[141];
+    size_t i;
+
+    assert_int_equal((int)hem_sign_ecdsa_der_max(64), 72);
+    assert_int_equal((int)hem_sign_ecdsa_der_max(96), 104);
+    assert_int_equal((int)hem_sign_ecdsa_der_max(132), 141);
+    assert_int_equal((int)hem_sign_ecdsa_der_max(0), 0);
+    assert_int_equal((int)hem_sign_ecdsa_der_max(63), 0);
+    assert_int_equal((int)hem_sign_ecdsa_der_max(134), 0);
+
+    /* P-256: r = 0x80 0x01..0x1f, s = 0x00 0x00 0x7f 0x20..0x3c. */
+    raw[0] = 0x80;
+    for (i = 1; i < 32; i++) raw[i] = (uint8_t)i;
+    raw[32] = 0; raw[33] = 0; raw[34] = 0x7f;
+    for (i = 35; i < 64; i++) raw[i] = (uint8_t)(0x20 + i - 35);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 64, der, sizeof der), 69);
+    assert_memory_equal(der, "\x30\x43\x02\x21\x00\x80\x01", 7);
+    assert_memory_equal(der + 37, "\x02\x1e\x7f\x20", 4);
+    assert_int_equal(der[68], 0x3c);
+
+    /* Worst case P-384: both halves with the high bit → 104 B, short form
+     * (body 102). */
+    memset(raw, 0xff, 96);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 96, der, sizeof der), 104);
+    assert_memory_equal(der, "\x30\x66\x02\x31\x00\xff", 6);
+
+    /* Worst case P-521 → 141 B with the long form 0x81 0x8a. */
+    memset(raw, 0xff, 132);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 132, der, sizeof der), 141);
+    assert_memory_equal(der, "\x30\x81\x8a\x02\x43\x00\xff", 7);
+
+    /* Zero halves: each INTEGER is the single byte 0x00. */
+    memset(raw, 0, 64);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 64, der, sizeof der), 8);
+    assert_memory_equal(der, "\x30\x06\x02\x01\x00\x02\x01\x00", 8);
+
+    /* Bad length, too-small buffer, NULLs → 0. */
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 65, der, sizeof der), 0);
+    memset(raw, 0xff, 64);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 64, der, 71), 0);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 64, der, 72), 72);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(NULL, 64, der, 72), 0);
+    assert_int_equal((int)hem_sign_ecdsa_raw_to_der(raw, 64, NULL, 72), 0);
+}
+
+/* --p1363 prints the device's raw r || s; --deterministic sends "det". */
+static void test_sign_p1363_and_deterministic(void **state)
+{
+    (void)state;
+    run_result r;
+    const char *resp[] = { "{\"sign\":\"" P256_RAW_B64 "\"}" };
+    const uint8_t msg[3] = { 1, 2, 3 };
+
+    g_p1363 = 1;
+    run_sign(&r, 1, resp, 1, TEST_KID, "SHA256WithECDSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_string_equal(r.out, P256_RAW_B64 "\n");
+
+    g_det = 1;
+    run_sign(&r, 1, resp, 1, TEST_KID, "SHA256WithECDSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_non_null(strstr(r.last_body, "\"det\":true"));
+    assert_string_equal(r.out, P256_DER_B64 "\n");      /* DER by default */
+}
+
+/* ML-DSA: an explicit mode literal goes to the ML-DSA operation with the
+ * mode member; an MLDSA65 key without --alg signs pure ML-DSA (no mode). */
+static void test_sign_mldsa_routing(void **state)
+{
+    (void)state;
+    run_result r;
+    const char *resp[] = { "{\"alg\":\"MLDSA65\",\"sign\":\"BAULDA==\"}" };
+    const uint8_t msg[3] = { 1, 2, 3 };
+    uint8_t digest[32];
+
+    run_sign(&r, 1, resp, 1, TEST_KID, "ML-DSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, "fo", HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_string_equal(r.out, "BAULDA==\n");
+    assert_string_equal(r.last_body, "{\"kid\":\"" TEST_KID "\",\"msg\":\"AQID\","
+                                     "\"ctx\":\"Zm8=\",\"mode\":\"ML-DSA\"}");
+
+    memset(digest, 0x11, sizeof digest);
+    run_sign(&r, 1, resp, 1, TEST_KID, "HashML-DSA-SHA256", EJWT_FX_PASSPHRASE,
+             digest, sizeof digest, NULL, NULL, HEM_SIGN_OUT_HEX);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_string_equal(r.out, "04050b0c\n");
+    assert_non_null(strstr(r.last_body, "\"mode\":\"HashML-DSA-SHA256\""));
+
+    const char *key[] = { "{\"created\":1,\"type\":\"ATT,PKEY,PQC,MLDSA65\","
+                          "\"label\":\"m\",\"updated\":1}", resp[0] };
+    run_sign(&r, 1, key, 2, TEST_KID, NULL, EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_OK);
+    assert_int_equal((int)r.requests, 4);
+    assert_string_equal(r.last_body,
+                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"AQID\"}");
+    assert_non_null(strstr(r.err, "note: using ML-DSA"));
+
+    /* --deterministic on the default ML-DSA: refused after the key read,
+     * before any sign request. */
+    g_det = 1;
+    run_sign(&r, 1, key, 1, TEST_KID, NULL, EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_USAGE);
+    assert_int_equal((int)r.requests, 3);
+}
+
+/* The selector-dependent local checks: exit 2, nothing sent. */
+static void test_sign_option_conflicts(void **state)
+{
+    (void)state;
+    run_result r;
+    const uint8_t msg[3] = { 1, 2, 3 };
+    uint8_t mu[64];
+    memset(mu, 7, sizeof mu);
+
+    g_p1363 = 1;
+    run_sign(&r, 0, NULL, 0, TEST_KID, "Ed25519", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_USAGE);
+    assert_int_equal((int)r.requests, 0);
+    assert_non_null(strstr(r.err, "--p1363 applies to ECDSA"));
+
+    g_det = 1;
+    run_sign(&r, 0, NULL, 0, TEST_KID, "ML-DSA", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_USAGE);
+    assert_int_equal((int)r.requests, 0);
+    assert_non_null(strstr(r.err, "hedged"));
+
+    run_sign(&r, 0, NULL, 0, TEST_KID, "ML-DSA-mu", EJWT_FX_PASSPHRASE,
+             mu, sizeof mu, NULL, "fo", HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_USAGE);
+    assert_int_equal((int)r.requests, 0);
+
+    run_sign(&r, 0, NULL, 0, TEST_KID, "HashML-DSA-SHA384", EJWT_FX_PASSPHRASE,
+             msg, sizeof msg, NULL, NULL, HEM_SIGN_OUT_B64);
+    assert_int_equal(r.ret, HEM_SIGN_USAGE);
+    assert_int_equal((int)r.requests, 0);
+    assert_non_null(strstr(r.err, "48-byte input"));
+
+    assert_true(hem_sign_alg_is_mldsa("ML-DSA-mu"));
+    assert_false(hem_sign_alg_is_mldsa("ml-dsa"));
+    assert_false(hem_sign_alg_is_mldsa(NULL));
 }
 
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_sign_explicit_alg_formats),
+        cmocka_unit_test(test_sign_p1363_and_deterministic),
+        cmocka_unit_test(test_sign_mldsa_routing),
+        cmocka_unit_test(test_sign_option_conflicts),
         cmocka_unit_test(test_sign_sigctx_in_body),
         cmocka_unit_test(test_sign_default_alg_lookup),
         cmocka_unit_test(test_sign_non_signing_family),
         cmocka_unit_test(test_sign_message_sources),
         cmocka_unit_test(test_sign_usage_errors),
         cmocka_unit_test(test_sign_device_errors),
+        cmocka_unit_test(test_sign_ecdsa_der_output),
+        cmocka_unit_test(test_sign_ecdsa_der_vectors),
     };
     if (ehem_global_init() != EHEM_OK) {
         return 1;

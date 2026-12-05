@@ -8,7 +8,17 @@
  *           check-in; https down + http reports https:false → the tls-recover
  *           sequence, exit 0; both down → exit 4; other TLS failure with http
  *           reporting https:true → exit 5 and nothing written; --mobile and a
- *           missing passphrase → exit 2 with zero traffic; relies on the
+ *           missing passphrase → exit 2 with zero traffic; the firmware
+ *           check at connect [one GET /api/system/version on the context
+ *           that answered, after the probe]: firmware 1.2.x → exit 1 with
+ *           the hem-tool 1.3.0 hint and nothing else sent; firmware 1.3.1: a
+ *           check-in that stored the renewal [newcrt "OK"] → reboot on the
+ *           insecure leg + wait under trust, no cert-install, exit 0, or
+ *           exit 4 when it never verifies, or exit 1 with no wait when
+ *           the reboot is refused [409/403]; a healthy-leg check-in that
+ *           stored a renewal → exit 0 with the "applies after a reboot"
+ *           note; replies are 1.3.x shapes;
+ *           relies on the
  *           SDK's REQ-API-004 rev 2 - ehem_error.tls_expired is the public
  *           form of its REQ-NET-005 classification: set on the expired-cert
  *           probe, clear on other failures - verified in the SDK repository)
@@ -32,6 +42,7 @@
 #include "ejwt.h"
 #include "transport.h"
 #include "fake_transport.h"
+#include "tool_auth.h"
 #include "fixtures/ejwt_login_vector.h"
 #include "fixtures/cert_fixture.h"
 
@@ -39,7 +50,18 @@
     "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
     "\"jti\":\"" EJWT_FX_JTI "\",\"exp\":1700000060,\"lbl\":\"alice\"}"
 
-static const char CI_OK[]          = "{\"status\":\"ok\",\"newcrt\":\"cert refreshed\"}";
+/* Leg-3 check-in replies (firmware 1.3.x): the delivered chain refused
+ * (newcrt "ERROR" → the explicit install runs), none delivered, stored. */
+static const char CI_OK[]          = "{\"status\":\"OK\",\"newcrt\":\"ERROR\"}";
+static const char CI_NO_CRT[]      = "{\"status\":\"OK\"}";
+static const char CI_STORED[]      = "{\"status\":\"OK\",\"newcrt\":\"OK\"}";
+/* GET /api/system/version (the firmware check). */
+static const char VERSION_131[] =
+    "{\"hwv\":\"PPA rev 2.2\",\"fwv\":\"Encedo nGINE FW v1.3.1\","
+    "\"blv\":\"Encedo nGINE BL v1.1.0\"}";
+static const char VERSION_122[] =
+    "{\"hwv\":\"PPA rev 2.2\",\"fwv\":\"Encedo nGINE FW v1.2.2\","
+    "\"blv\":\"Encedo nGINE BL v1.1.0\"}";
 static const char STATUS_HTTPS_ON[] =
     "{\"ctx\":0,\"fls_state\":0,\"uptime\":9,\"temp\":35,\"https\":true}";
 static const char STATUS_HTTPS_OFF[] =
@@ -92,11 +114,21 @@ static void push_login(ehem_transport *fake)
     push(fake, 200, resp);
 }
 
-static void push_checkin(ehem_transport *fake, const char *leg1, const char *leg2)
+static void push_checkin3(ehem_transport *fake, const char *leg1,
+                          const char *leg2, const char *leg3)
 {
     push(fake, 200, leg1);
     push(fake, 200, leg2);
-    push(fake, 200, CI_OK);
+    push(fake, 200, leg3);
+}
+
+/* The three legs; the third says what the device did with a delivered
+ * chain (none delivered → no newcrt member). */
+static void push_checkin(ehem_transport *fake, const char *leg1, const char *leg2)
+{
+    push_checkin3(fake, leg1, leg2,
+                  strcmp(leg2, EHEM_FX_CHECKED_WITH_NEWCRT) == 0 ? CI_OK
+                                                                 : CI_NO_CRT);
 }
 
 static char *slurp(FILE *f)
@@ -163,14 +195,35 @@ static void test_healthy(void **state)
     rig r;
     rig_open(&r);
     push(r.f_https, 200, STATUS_HTTPS_ON);
+    push(r.f_https, 200, VERSION_131);                 /* the firmware check */
     push_checkin(r.f_https, EHEM_FX_CHECK_CSN_MATCH, EHEM_FX_CHECKED_NO_NEWCRT);
 
     assert_int_equal(hem_recovery_run(&r.o), HEM_RECOVERY_OK);
-    assert_int_equal((int)fake_transport_request_count(r.f_https), 4);
+    assert_int_equal((int)fake_transport_request_count(r.f_https), 5);
+    assert_string_equal(fake_transport_request(r.f_https, 1)->path,
+                        "/api/system/version");
     assert_int_equal((int)fake_transport_request_count(r.f_insecure), 0);
     assert_int_equal((int)fake_transport_request_count(r.f_http), 0);
     char *t = slurp(r.out);
     assert_non_null(strstr(t, "healthy"));
+    assert_non_null(strstr(t, "nothing to recover"));
+    assert_null(strstr(t, "applies after a reboot"));
+    free(t);
+    rig_close(&r);
+
+    /* Firmware 1.3.1: the healthy leg's check-in stored a delivered
+     * renewal (newcrt "OK") → still exit 0, plus the reboot note - no
+     * reboot is done by `recovery` here. */
+    rig_open(&r);
+    push(r.f_https, 200, STATUS_HTTPS_ON);
+    push(r.f_https, 200, VERSION_131);
+    push_checkin3(r.f_https, EHEM_FX_CHECK_CSN_MATCH,
+                  EHEM_FX_CHECKED_WITH_NEWCRT, CI_STORED);
+    assert_int_equal(hem_recovery_run(&r.o), HEM_RECOVERY_OK);
+    assert_int_equal((int)fake_transport_request_count(r.f_https), 5);
+    t = slurp(r.out);
+    assert_non_null(strstr(t, "stored a renewed certificate on the device - "
+                              "it applies after a reboot"));
     assert_non_null(strstr(t, "nothing to recover"));
     free(t);
     rig_close(&r);
@@ -185,7 +238,8 @@ static void test_expired_with_chain(void **state)
     rig_open(&r);
     assert_int_equal(fake_transport_push_tls_expired(r.f_https, EHEM_ERR_NETWORK), 0); /* probe */
     push(r.f_https, 200, STATUS_HTTPS_ON);                                              /* verify */
-    /* recovery's own check-in: */
+    push(r.f_insecure, 200, VERSION_131);                       /* the firmware check */
+    /* recovery's own check-in (the device refused the chain: ERROR): */
     push_checkin(r.f_insecure, EHEM_FX_CHECK_CSN_OTHER, EHEM_FX_CHECKED_WITH_NEWCRT);
     /* cert-install: check-in, auth, install, reboot, poll (down, back) */
     push_checkin(r.f_insecure, EHEM_FX_CHECK_CSN_OTHER, EHEM_FX_CHECKED_WITH_NEWCRT);
@@ -197,10 +251,11 @@ static void test_expired_with_chain(void **state)
 
     assert_int_equal(hem_recovery_run(&r.o), HEM_RECOVERY_OK);
     assert_int_equal((int)fake_transport_request_count(r.f_https), 2);
-    assert_int_equal((int)fake_transport_request_count(r.f_insecure), 12);
+    assert_int_equal((int)fake_transport_request_count(r.f_insecure), 13);
     assert_int_equal((int)fake_transport_request_count(r.f_http), 0);
-    assert_string_equal(fake_transport_request(r.f_insecure, 8)->path, "/api/system/config");
-    assert_string_equal(fake_transport_request(r.f_insecure, 9)->path, "/api/system/reboot");
+    assert_string_equal(fake_transport_request(r.f_insecure, 0)->path, "/api/system/version");
+    assert_string_equal(fake_transport_request(r.f_insecure, 9)->path, "/api/system/config");
+    assert_string_equal(fake_transport_request(r.f_insecure, 10)->path, "/api/system/reboot");
     char *t = slurp(r.out);
     assert_non_null(strstr(t, "EXPIRED"));
     assert_non_null(strstr(t, "renewal delivered"));
@@ -217,12 +272,13 @@ static void test_expired_no_renewal(void **state)
     rig r;
     rig_open(&r);
     assert_int_equal(fake_transport_push_tls_expired(r.f_https, EHEM_ERR_NETWORK), 0);
+    push(r.f_insecure, 200, VERSION_131);
     push_checkin(r.f_insecure, EHEM_FX_CHECK_NO_CSN, EHEM_FX_CHECKED_NO_NEWCRT);
     push_checkin(r.f_insecure, EHEM_FX_CHECK_NO_CSN, EHEM_FX_CHECKED_NO_NEWCRT); /* must stay unused */
 
     assert_int_equal(hem_recovery_run(&r.o), HEM_RECOVERY_NO_RENEWAL);
     assert_int_equal((int)fake_transport_request_count(r.f_https), 1);
-    assert_int_equal((int)fake_transport_request_count(r.f_insecure), 3);   /* one attempt */
+    assert_int_equal((int)fake_transport_request_count(r.f_insecure), 4);   /* one attempt */
     assert_true(ehem_last_error(r.https)->tls_expired);
     char *t = slurp(r.out);
     assert_non_null(strstr(t, "has not issued a renewal"));
@@ -239,7 +295,10 @@ static void test_https_down_tls_recover(void **state)
     rig_open(&r);
     push_down(r.f_https);
     push(r.f_http, 200, STATUS_HTTPS_OFF);                       /* diagnosis */
-    /* tls-recover (force): check-in, login, attestation, cloud, install, reboot, poll */
+    push(r.f_http, 200, VERSION_131);                            /* the firmware check */
+    /* tls-recover (force): its own status probe (the disk-format check),
+     * check-in, login, attestation, cloud, install, reboot, poll */
+    push(r.f_http, 200, STATUS_HTTPS_OFF);
     push_checkin(r.f_http, EHEM_FX_CHECK_NO_CSN, EHEM_FX_CHECKED_NO_NEWCRT);
     push_login(r.f_http);
     push(r.f_http, 200, "{\"crt\":\"x\",\"genuine\":\"g\"}");
@@ -252,9 +311,11 @@ static void test_https_down_tls_recover(void **state)
     assert_int_equal((int)fake_transport_request_count(r.f_https), 1);
     assert_false(ehem_last_error(r.https)->tls_expired);
     assert_int_equal((int)fake_transport_request_count(r.f_insecure), 0);
-    /* diagnosis probe + check-in 3 + login 2 + attestation + cloud + install
-     * + reboot + one poll = 11 */
-    assert_int_equal((int)fake_transport_request_count(r.f_http), 11);
+    /* diagnosis probe + version + tls-recover's probe + check-in 3 + login 2
+     * + attestation + cloud + install + reboot + one poll = 13 */
+    assert_int_equal((int)fake_transport_request_count(r.f_http), 13);
+    assert_string_equal(fake_transport_request(r.f_http, 1)->path,
+                        "/api/system/version");
     char *t = slurp(r.out);
     assert_non_null(strstr(t, "HTTPS is down"));
     assert_non_null(strstr(t, "recovered: the device serves HTTPS again"));
@@ -302,6 +363,136 @@ static void test_unreachable_and_other_tls(void **state)
     rig_close(&r);
 }
 
+/* Firmware 1.3.1, case 2: the relaxed check-in delivered the renewal AND
+ * the device stored it (newcrt "OK"): reboot on the insecure leg (login +
+ * reboot), then wait until the device answers under the configured trust -
+ * no second check-in, no cert-install. Never verifying → exit 4. */
+static void test_expired_stored_reboot(void **state)
+{
+    (void)state;
+    rig r;
+    rig_open(&r);
+    assert_int_equal(fake_transport_push_tls_expired(r.f_https, EHEM_ERR_NETWORK), 0);
+    push_down(r.f_https);                                  /* still rebooting */
+    push(r.f_https, 200, STATUS_HTTPS_ON);                 /* back, trusted */
+    push(r.f_insecure, 200, VERSION_131);
+    push_checkin3(r.f_insecure, EHEM_FX_CHECK_CSN_OTHER,
+                  EHEM_FX_CHECKED_WITH_NEWCRT, CI_STORED);
+    push_login(r.f_insecure);
+    push(r.f_insecure, 200, NULL);                         /* reboot */
+
+    assert_int_equal(hem_recovery_run(&r.o), HEM_RECOVERY_OK);
+    /* version + check-in 3 + login 2 + reboot = 7; nothing else. */
+    assert_int_equal((int)fake_transport_request_count(r.f_insecure), 7);
+    assert_string_equal(fake_transport_request(r.f_insecure, 6)->path,
+                        "/api/system/reboot");
+    assert_int_equal((int)fake_transport_request_count(r.f_https), 3);
+    assert_int_equal((int)fake_transport_request_count(r.f_http), 0);
+    char *t = slurp(r.out);
+    assert_non_null(strstr(t, "stored the renewed certificate during the "
+                              "check-in"));
+    assert_null(strstr(t, "cert-install"));
+    assert_non_null(strstr(t, "recovered: the device serves a trusted certificate"));
+    free(t);
+    rig_close(&r);
+
+    /* Never verifies under trust within the attempts → exit 4. */
+    rig_open(&r);
+    assert_int_equal(fake_transport_push_tls_expired(r.f_https, EHEM_ERR_NETWORK), 0);
+    push(r.f_insecure, 200, VERSION_131);
+    push_checkin3(r.f_insecure, EHEM_FX_CHECK_CSN_OTHER,
+                  EHEM_FX_CHECKED_WITH_NEWCRT, CI_STORED);
+    push_login(r.f_insecure);
+    push(r.f_insecure, 200, NULL);
+    fake_transport_set_default_rc(r.f_https, EHEM_ERR_UNREACHABLE);
+    assert_int_equal(hem_recovery_run(&r.o), HEM_RECOVERY_UNREACHABLE);
+    /* the probe + 5 polls */
+    assert_int_equal((int)fake_transport_request_count(r.f_https), 6);
+    t = slurp(r.out);
+    assert_non_null(strstr(t, "did not come back under the configured trust"));
+    free(t);
+    rig_close(&r);
+
+    /* The reboot is refused (409 busy → the device-state exit 16, 403
+     * wrong role → exit 1) with the detail, no wait poll (the https leg saw
+     * the probe only). verifies: REQ-TOOL-032 */
+    {
+        static const int statuses[] = { 409, 403 };
+        size_t k;
+        for (k = 0; k < 2; k++) {
+            rig_open(&r);
+            assert_int_equal(fake_transport_push_tls_expired(r.f_https,
+                                                             EHEM_ERR_NETWORK), 0);
+            push(r.f_insecure, 200, VERSION_131);
+            push_checkin3(r.f_insecure, EHEM_FX_CHECK_CSN_OTHER,
+                          EHEM_FX_CHECKED_WITH_NEWCRT, CI_STORED);
+            push_login(r.f_insecure);
+            push(r.f_insecure, statuses[k], NULL);         /* reboot */
+            assert_int_equal(hem_recovery_run(&r.o),
+                             statuses[k] == 409 ? HEM_TOOL_EXIT_STATE
+                                                : HEM_RECOVERY_RUNTIME);
+            assert_int_equal(HEM_RECOVERY_RUNTIME, 1);
+            assert_int_equal((int)fake_transport_request_count(r.f_insecure), 7);
+            assert_string_equal(fake_transport_request(r.f_insecure, 6)->path,
+                                "/api/system/reboot");
+            assert_int_equal((int)fake_transport_request_count(r.f_https), 1);
+            t = slurp(r.out);
+            assert_non_null(strstr(t, "error: reboot: "));
+            assert_null(strstr(t, "waiting for the device to come back"));
+            if (statuses[k] == 409) {
+                assert_non_null(strstr(t, "current state"));
+            }
+            free(t);
+            rig_close(&r);
+        }
+    }
+}
+
+/* The firmware check: a device on firmware 1.2.x is refused right after
+ * the probe that answered (exit 15, the hem-tool 1.3.0 hint) - no check-in,
+ * nothing written; on each of the three legs.
+ * verifies: REQ-TOOL-031 (recovery checks on the context its probe reached) */
+static void test_firmware_refused(void **state)
+{
+    (void)state;
+    rig r;
+    char *t;
+
+    /* healthy leg (ctx_https) */
+    rig_open(&r);
+    push(r.f_https, 200, STATUS_HTTPS_ON);
+    push(r.f_https, 200, VERSION_122);
+    assert_int_equal(hem_recovery_run(&r.o), HEM_TOOL_EXIT_FIRMWARE);
+    assert_int_equal(HEM_TOOL_EXIT_FIRMWARE, 15);
+    assert_int_equal((int)fake_transport_request_count(r.f_https), 2);
+    t = slurp(r.out);
+    assert_non_null(strstr(t, "firmware 1.3.0 or newer"));
+    assert_non_null(strstr(t, "hem-tool 1.3.0"));
+    assert_null(strstr(t, "healthy"));
+    free(t);
+    rig_close(&r);
+
+    /* expired leg (ctx_insecure) */
+    rig_open(&r);
+    assert_int_equal(fake_transport_push_tls_expired(r.f_https, EHEM_ERR_NETWORK), 0);
+    push(r.f_insecure, 200, VERSION_122);
+    assert_int_equal(hem_recovery_run(&r.o), HEM_TOOL_EXIT_FIRMWARE);
+    assert_int_equal((int)fake_transport_request_count(r.f_insecure), 1);
+    rig_close(&r);
+
+    /* https-down leg (ctx_http): refused before tls-recover */
+    rig_open(&r);
+    push_down(r.f_https);
+    push(r.f_http, 200, STATUS_HTTPS_OFF);
+    push(r.f_http, 200, VERSION_122);
+    assert_int_equal(hem_recovery_run(&r.o), HEM_TOOL_EXIT_FIRMWARE);
+    assert_int_equal((int)fake_transport_request_count(r.f_http), 2);
+    t = slurp(r.out);
+    assert_null(strstr(t, "running tls-recover"));
+    free(t);
+    rig_close(&r);
+}
+
 /* Usage: --mobile / no passphrase → exit 2, zero traffic. */
 static void test_usage(void **state)
 {
@@ -326,6 +517,8 @@ int main(void)
         cmocka_unit_test(test_healthy),
         cmocka_unit_test(test_expired_with_chain),
         cmocka_unit_test(test_expired_no_renewal),
+        cmocka_unit_test(test_expired_stored_reboot),
+        cmocka_unit_test(test_firmware_refused),
         cmocka_unit_test(test_https_down_tls_recover),
         cmocka_unit_test(test_unreachable_and_other_tls),
         cmocka_unit_test(test_usage),

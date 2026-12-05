@@ -39,30 +39,32 @@ static void sleep_ms(unsigned ms)
 
 static void rreport(FILE *err, ehem_ctx *ctx, ehem_rc rc, const char *what)
 {
-    const ehem_error *e = ehem_last_error(ctx);
-    fprintf(err, "error: %s: %s\n", what, ehem_rc_str(rc));
-    if (e != NULL && e->message != NULL && e->message[0] != '\0') {
-        fprintf(err, "  detail: %s\n", e->message);
-    }
-    if (e != NULL && e->http_status != 0) {
-        fprintf(err, "  http status: %ld\n", e->http_status);
-    }
-    if (e != NULL && e->device_payload != NULL) {
-        fprintf(err, "  payload: %s\n", e->device_payload);
-    }
+    hem_tool_report(err, ctx, rc, what);   /* REQ-TOOL-037: a 400 says so */
 }
 
 /* Read the status `https` flag: 1 = serving HTTPS, 0 = not, -1 = status
- * unavailable / flag absent. */
-static int https_state(ehem_ctx *ctx)
+ * unavailable / flag absent. `formatting` (may be NULL) is set to 1 when
+ * the status reports a disk format still running (`format` present and not
+ * "done" - a PPA right after an init), to 0 when it reports none; a failed
+ * probe leaves it unchanged. */
+static int https_state_fmt(ehem_ctx *ctx, int *formatting)
 {
     ehem_status_info *st = NULL;
     int state = -1;
     if (ehem_system_status(ctx, &st) == EHEM_OK) {
         state = (st->has_https && st->https) ? 1 : 0;
+        if (formatting != NULL) {   /* unchanged when the probe fails */
+            *formatting = (st->format != NULL &&
+                           strcmp(st->format, "done") != 0) ? 1 : 0;
+        }
         ehem_system_status_free(st);
     }
     return state;
+}
+
+static int https_state(ehem_ctx *ctx)
+{
+    return https_state_fmt(ctx, NULL);
 }
 
 int hem_tls_recover_run(ehem_ctx *ctx, const hem_recover_opts *o)
@@ -74,20 +76,58 @@ int hem_tls_recover_run(ehem_ctx *ctx, const hem_recover_opts *o)
     ehem_cert_install_info *info = NULL;
     ehem_rc rc;
     unsigned i;
+    int https;
+    int formatting = 0;
+    const char *pw = o->passphrase;   /* EHEM_PASSPHRASE, or the prompt */
 
     /* Fail fast BEFORE any probe: recovery MUTATES the device, so a run
      * that cannot possibly authenticate should produce zero traffic. */
-    if (!o->mobile && (o->passphrase == NULL || o->passphrase[0] == '\0')) {
-        fprintf(err, "error: no passphrase - pass --passphrase / set "
-                     "EHEM_PASSPHRASE, or use --mobile\n");
+    /* implements: REQ-TOOL-067 - asked when EHEM_PASSPHRASE is unset. */
+    if (hem_tool_ask_passphrase(&pw, o->mobile, false, true, err) != 0) {
+        return HEM_RECOVER_USAGE;
+    }
+    if (!o->mobile && pw == NULL) {
+        fprintf(err, "error: no passphrase - set EHEM_PASSPHRASE, or use "
+                     "--mobile\n");
         return HEM_RECOVER_USAGE;
     }
 
+    {
+        int fw = hem_tool_firmware_gate(ctx, o->check_firmware, pw,
+                                        o->mobile, err);
+        if (fw != 0) {
+            return fw;
+        }
+    }
+
     /* 1. Skip-if-healthy: recovery is for a device that LOST its TLS end. */
-    if (!o->force && https_state(ctx) == 1) {
+    https = https_state_fmt(ctx, &formatting);
+    if (!o->force && https == 1) {
         fprintf(out, "nothing to recover: the device already serves HTTPS "
                      "(certificate renewals: hem-tool cert-install)\n");
         return HEM_RECOVER_OK;
+    }
+
+    /* Right after an init a PPA formats its disks and refuses every request
+     * but status and version (409) until status `format` reads "done":
+     * wait for it first (the tls-recover that follows an init). */
+    if (formatting) {
+        fprintf(out, "the device formats its disks; waiting for it to "
+                     "finish...\n");
+        for (i = 0; i < attempts && formatting; i++) {
+            sleep_ms(o->poll_delay_ms);
+            (void)https_state_fmt(ctx, &formatting);
+        }
+        if (formatting) {
+            /* implements: REQ-TOOL-032 - the request is withheld because the
+             * device's status says it would refuse it (busy formatting). */
+            fprintf(err, "error: the disk format did not finish within the "
+                         "wait - re-run once `hem-tool status` shows format: "
+                         "done\n");
+            return hem_tool_state_refusal(err, "the disks are still being "
+                                               "formatted");
+        }
+        fprintf(out, "disk format done\n");
     }
 
     /* 2. Clock sync: after a cold boot the RTC is unset and login would fail.
@@ -104,9 +144,9 @@ int hem_tls_recover_run(ehem_ctx *ctx, const hem_recover_opts *o)
     }
 
     /* 3. The recovery ceremony (REQ-SYS-013). */
-    rc = hem_tool_login(ctx, o->passphrase, o->mobile, err);
+    rc = hem_tool_login(ctx, pw, o->mobile, err);
     if (rc != EHEM_OK) {
-        return (rc == EHEM_ERR_ARG) ? HEM_RECOVER_USAGE : HEM_RECOVER_RUNTIME;
+        return hem_tool_login_exit(rc, HEM_RECOVER_USAGE, HEM_RECOVER_RUNTIME);
     }
     fprintf(out, "recovering: attestation -> provisioning cloud -> "
                  "install...\n");

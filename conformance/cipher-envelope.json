@@ -1,0 +1,170 @@
+{
+  "$comment": "The cipher envelope of hem-tool (REQ-TOOL-061): what `cipher encrypt` writes and `cipher decrypt` reads. `write`: a ciphertext (alg; iv, tag and ct in hex - tag empty for CBC) -> the exact envelope text. `read`: an envelope text -> \"accepted\" with the alg, iv, tag and ct (hex) it yields, or \"refused\" (the usage exit 2, before any request). The byte patterns are (seed + 13 i) mod 256: iv seed 0x11, tag seed 0x33, ct seed 0x22. A reader also refuses an input over 8192 bytes and a byte that is not 7-bit ASCII text.",
+  "write": [
+    {
+      "name": "aes256-gcm",
+      "alg": "AES256-GCM",
+      "iv": "111e2b3845525f6c798693a0",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5c2cfdce9f6",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n"
+    },
+    {
+      "name": "chacha20-poly1305",
+      "alg": "CHACHA20-POLY1305",
+      "iv": "111e2b3845525f6c798693a0",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "22",
+      "text": "format: hem-tool-cipher-v1\nalg: CHACHA20-POLY1305\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ig==\n"
+    },
+    {
+      "name": "aes128-cbc",
+      "alg": "AES128-CBC",
+      "iv": "111e2b3845525f6c798693a0adbac7d4",
+      "tag": "",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5",
+      "text": "format: hem-tool-cipher-v1\nalg: AES128-CBC\niv: ER4rOEVSX2x5hpOgrbrH1A==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLU=\n"
+    }
+  ],
+  "read": [
+    {
+      "name": "fields reordered",
+      "text": "format: hem-tool-cipher-v1\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\ntag: M0BNWmd0gY6bqLXCz9zp9g==\niv: ER4rOEVSX2x5hpOg\nalg: AES256-GCM\n",
+      "expect": "accepted",
+      "alg": "AES256-GCM",
+      "iv": "111e2b3845525f6c798693a0",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5c2cfdce9f6"
+    },
+    {
+      "name": "CRLF line ends",
+      "text": "format: hem-tool-cipher-v1\r\nalg: AES256-GCM\r\niv: ER4rOEVSX2x5hpOg\r\ntag: M0BNWmd0gY6bqLXCz9zp9g==\r\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\r\n",
+      "expect": "accepted",
+      "alg": "AES256-GCM",
+      "iv": "111e2b3845525f6c798693a0",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5c2cfdce9f6"
+    },
+    {
+      "name": "no final line end",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==",
+      "expect": "accepted",
+      "alg": "AES256-GCM",
+      "iv": "111e2b3845525f6c798693a0",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5c2cfdce9f6"
+    },
+    {
+      "name": "trailing blank lines",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n\n\n",
+      "expect": "accepted",
+      "alg": "AES256-GCM",
+      "iv": "111e2b3845525f6c798693a0",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5c2cfdce9f6"
+    },
+    {
+      "name": "gcm iv of 16 bytes (older firmware)",
+      "text": "format: hem-tool-cipher-v1\nalg: AES128-GCM\niv: ER4rOEVSX2x5hpOgrbrH1A==\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "accepted",
+      "alg": "AES128-GCM",
+      "iv": "111e2b3845525f6c798693a0adbac7d4",
+      "tag": "33404d5a6774818e9ba8b5c2cfdce9f6",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5f2ff0c192633404d5a6774818e9ba8b5c2cfdce9f6"
+    },
+    {
+      "name": "cbc of one block",
+      "text": "format: hem-tool-cipher-v1\nalg: AES192-CBC\niv: ER4rOEVSX2x5hpOgrbrH1A==\nct: Ii88SVZjcH2Kl6SxvsvY5Q==\n",
+      "expect": "accepted",
+      "alg": "AES192-CBC",
+      "iv": "111e2b3845525f6c798693a0adbac7d4",
+      "tag": "",
+      "ct": "222f3c495663707d8a97a4b1becbd8e5"
+    },
+    {
+      "name": "another format line",
+      "text": "format: hem-tool-hpke-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "unknown field aad",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\naad: YWI=\n",
+      "expect": "refused"
+    },
+    {
+      "name": "repeated iv",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\niv: ER4rOEVSX2x5hpOg\n",
+      "expect": "refused"
+    },
+    {
+      "name": "alg in lower case",
+      "text": "format: hem-tool-cipher-v1\nalg: aes256-gcm\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "ecb selector",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-ECB\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "cbc envelope with a tag",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-CBC\niv: ER4rOEVSX2x5hpOgrbrH1A==\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLU=\n",
+      "expect": "refused"
+    },
+    {
+      "name": "gcm envelope without a tag",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "chacha iv of 16 bytes",
+      "text": "format: hem-tool-cipher-v1\nalg: CHACHA20-POLY1305\niv: ER4rOEVSX2x5hpOgrbrH1A==\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "cbc iv of 12 bytes",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-CBC\niv: ER4rOEVSX2x5hpOg\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLU=\n",
+      "expect": "refused"
+    },
+    {
+      "name": "tag of 15 bytes",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "cbc ct of 17 bytes",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-CBC\niv: ER4rOEVSX2x5hpOgrbrH1A==\nct: Ii88SVZjcH2Kl6SxvsvY5fI=\n",
+      "expect": "refused"
+    },
+    {
+      "name": "unpadded base64",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g\n",
+      "expect": "refused"
+    },
+    {
+      "name": "ct of 2065 bytes",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: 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\n",
+      "expect": "refused"
+    },
+    {
+      "name": "empty ct",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: \n",
+      "expect": "refused"
+    },
+    {
+      "name": "missing ct",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "a blank line inside",
+      "text": "format: hem-tool-cipher-v1\nalg: AES256-GCM\n\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    },
+    {
+      "name": "no space after the colon",
+      "text": "format: hem-tool-cipher-v1\nalg:AES256-GCM\niv: ER4rOEVSX2x5hpOg\ntag: M0BNWmd0gY6bqLXCz9zp9g==\nct: Ii88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9g==\n",
+      "expect": "refused"
+    }
+  ]
+}
