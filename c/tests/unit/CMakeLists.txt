@@ -130,10 +130,13 @@ add_test(NAME public_api_only
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_public_api.cmake)
 set_tests_properties(public_api_only PROPERTIES LABELS unit)
 
-# REQ-PKG-005 (draft): the rules of the `live` job of .github/workflows/c-ci.yml.
+# REQ-PKG-005 (draft): the rules of the live job - .github/workflows/c-live.yml
+# and its callers c-ci.yml (dispatch) and c-release.yml (c-v* tags).
 add_test(NAME ci_workflow
   COMMAND ${CMAKE_COMMAND}
-    -DHEM_WORKFLOW=${PROJECT_SOURCE_DIR}/../.github/workflows/c-ci.yml
+    -DHEM_CI_WORKFLOW=${PROJECT_SOURCE_DIR}/../.github/workflows/c-ci.yml
+    -DHEM_LIVE_WORKFLOW=${PROJECT_SOURCE_DIR}/../.github/workflows/c-live.yml
+    -DHEM_RELEASE_WORKFLOW=${PROJECT_SOURCE_DIR}/../.github/workflows/c-release.yml
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_ci_workflow.cmake)
 set_tests_properties(ci_workflow PROPERTIES LABELS unit)
 

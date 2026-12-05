@@ -4,10 +4,15 @@
 #   push to main, workflow_dispatch   both platforms built, asserted and
 #                                     packaged; the archives are workflow
 #                                     artifacts labelled <version>+g<sha>
-#   tag c-v<version>[-rc<N>]          the same, then a GitHub Release (a
+#   tag c-v<version>[-rc<N>]          the same, plus the live suite on a
+#                                     fresh hem-playground (c-live.yml, both
+#                                     policy legs, REQ-PKG-005); then - only
+#                                     when the two platforms AND the live legs
+#                                     passed on this tag - a GitHub Release (a
 #                                     pre-release for -rc) with the two archives
 #                                     and SHA256SUMS; the text = the annotated
-#                                     tag's message + the checksums
+#                                     tag's message + the checksums. A failed
+#                                     live leg publishes nothing: fix, next rc.
 #
 # No dependency prefix is built: the SDK package carries libencedo-hem.a,
 # libcurl.a, libssl.a, libcrypto.a and the headers (fetch-sdk.sh verifies it
@@ -22,8 +27,10 @@ on:
     tags: ['c-v*']
   workflow_dispatch:
 
+# Least privilege: read for every job; the release job alone writes (the
+# Release and its assets).
 permissions:
-  contents: write     # the Release + its assets on tags
+  contents: read
 
 jobs:
   linux:
@@ -97,16 +104,35 @@ jobs:
             c/dist/SHA256SUMS
           if-no-files-found: error
 
+  # REQ-PKG-005 (draft): the live suite on the tagged commit (the reusable
+  # workflow c-live.yml; the called run checks out this run's commit). On
+  # `c-v*` tags only - C CI no longer runs it on tags, so a tag runs it once.
+  # No secret is passed: the job generates its own. Its log artifacts
+  # (live-logs-*) stay workflow artifacts; the release job downloads the
+  # release-* ones only.
+  # implements: REQ-PKG-005
+  live:
+    name: Live
+    if: startsWith(github.ref, 'refs/tags/c-v')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/c-live.yml
+
+  # Published only after both platforms and both live legs passed on the tag
+  # (REQ-PKG-003, REQ-PKG-005).
   release:
     name: GitHub Release (tags)
     if: startsWith(github.ref, 'refs/tags/c-v')
-    needs: [linux, windows]
+    needs: [linux, windows, live]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write     # the Release + its assets
     steps:
       - uses: actions/checkout@v5      # for c/scripts/release/release-notes.sh
 
       - uses: actions/download-artifact@v7
         with:
+          pattern: release-*
           path: artifacts
 
       - name: Assemble assets + one SHA256SUMS

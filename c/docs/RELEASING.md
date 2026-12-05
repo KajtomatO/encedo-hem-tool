@@ -18,8 +18,14 @@ the SDK's final release and a physical device (user decision 2026-12-05;
 | Trigger | Result |
 |---|---|
 | push to `main`, `workflow_dispatch` | both platforms built and packaged; the archives are **workflow artifacts** labelled `<version>+g<sha>`. No release. |
-| annotated tag `c-v<version>` | the same, then a **GitHub Release** with the two archives + `SHA256SUMS`; the release text = the tag message + the checksums. |
+| annotated tag `c-v<version>` | the same, plus the **`live` job** on the tag (both policy legs); then - only when both platforms and both live legs passed - a **GitHub Release** with the two archives + `SHA256SUMS`; the release text = the tag message + the checksums. |
 | annotated tag `c-v<version>-rc<N>` | the same, as a **pre-release**. |
+
+The `live` job is the reusable workflow `.github/workflows/c-live.yml`
+(REQ-PKG-005, draft): `c-release.yml` calls it on `c-v*` tags and its
+`release` job needs `[linux, windows, live]`; C CI calls it on a dispatch
+only, so a tag runs it once. A failing (or cancelled) live leg means no
+release and no pre-release - no asset is published.
 
 Per platform (`ubuntu-22.04`, `windows-latest` MSYS2 UCRT64):
 `scripts/release/fetch-sdk.sh <os> deps-sdk` downloads
@@ -30,7 +36,8 @@ unpacks; `scripts/release/package.sh deps-sdk <os> dist` configures
 archive and `SHA256SUMS`. No dependency
 prefix is built — the SDK package carries `libcurl.a`, `libssl.a`,
 `libcrypto.a` and the headers. The release job merges the two `SHA256SUMS`,
-checks every file and that no name appears twice.
+checks every file and that no name appears twice. It is the only job with
+`contents: write`; the rest of the workflow reads.
 
 ## Rules the workflow enforces
 
@@ -58,6 +65,8 @@ checks every file and that no name appears twice.
   holds exactly one `hem-tool[.exe]`; `status` against a closed port exits
   1; a null-provider `OPENSSL_CONF` exits 12 on Linux and 1 on Windows.
 - **Checksums are verified** in the publishing job.
+- **No release without a green `live` job on the tag** - the publishing
+  job needs both live legs (REQ-PKG-003, REQ-PKG-005).
 - **Every file the workflow calls must be committed** in the tagged commit.
 
 ## Version number
@@ -84,7 +93,7 @@ tool; moving to a new SDK major is a major of hem-tool.
    scripts/release/package.sh deps-sdk linux dist` — the package-mode build
    and its asserts against the real package.
 5. If the SDK's CI `live` job moved its hem-playground pin, move the
-   `ref:` of the `live` job in `.github/workflows/c-ci.yml` to the same
+   `ref:` of the `live` job in `.github/workflows/c-live.yml` to the same
    commit (`./dev playground` reads it from there); then
    `./dev playground up --policy none && ./dev test it --playground &&
    ./dev test disposable --playground && ./dev playground down`.
@@ -93,11 +102,13 @@ tool; moving to a new SDK major is a major of hem-tool.
 
 ## Release gate (2.0: two tiers)
 
-**The `live` job** of `c-ci.yml` (REQ-PKG-005, draft) is the rc's proof on
-the virtual HEM: two legs (device policy none / all three), each on a fresh
-hem-playground module the job starts and initialises with the hem-tool it
-built, `integration` then `disposable`; a skipped test fails it. It runs
-only on a dispatch and on `c-v*` tag pushes:
+**The `live` job** (`.github/workflows/c-live.yml`, REQ-PKG-005, draft) is
+the rc's proof on the virtual HEM: two legs (device policy none / all
+three), each on a fresh hem-playground module the job starts and
+initialises with the hem-tool it built, `integration` then `disposable`; a
+skipped test fails it. It is a reusable workflow with two callers: C CI on
+a dispatch (before you tag) and C release on the `c-v*` tag push (the
+release waits for it). Dispatch it on a branch:
 
 ```sh
 gh workflow run c-ci.yml --ref development      # or Actions -> C CI -> Run workflow
@@ -117,10 +128,10 @@ image pulls).
   tag runs `live` again; then smoke-test the published Linux asset against
   a virtual HEM (step 1 below; the Windows asset is covered by the release
   job's asserts, a hand run is welcome but not a gate condition).
-  `c-release` does not wait for the tag's `live` job - both start on the
-  tag push, so the pre-release is published even if `live` fails. If it
-  fails on the tag: delete the pre-release (and the tag, if you wish) and
-  fix in the next rc.
+  C release runs `live` on the tag and publishes the pre-release only
+  after both legs passed. If it fails on the tag, nothing is published:
+  fix on `development` and tag the next rc (delete the failed tag if you
+  wish; it has no release).
 - **The final** (`c-v<version>`) needs, in this order: the SDK's final
   release published and pinned (label without `-rc`; "Bumping the SDK
   pin"); CI and the `live` job green on it; an rc built on that pin (the
@@ -147,12 +158,15 @@ git tag -a c-v2.0.0-rc1 -m "hem-tool 2.0.0-rc1 - <what this candidate is for>"
 git push origin c-v2.0.0-rc1
 ```
 
-Wait for the runs (Actions → c-release, and C CI with its `live` job on
-the tag; the `c-v1.3.0-rc1` release run of 2026-10-27 took 2:37 end to end
-— Linux 0:30, Windows 2:18, publish 0:12; the final `c-v1.3.0` run of
-2026-10-28 2:48; C CI on the tag 2–6 minutes depending on the wolfSSL
-leg's cache, plus the `live` legs), then check the pre-release: two
-archives + `SHA256SUMS`, and the tag's `live` legs green. Test as a user
+Wait for the runs (Actions -> c-release, with its `live` legs - the
+publish starts only after them; and C CI on the tag, its `live` job
+skipped there; the `c-v1.3.0-rc1` release run of 2026-10-27 took 2:37 end
+to end - Linux 0:30, Windows 2:18, publish 0:12; the final `c-v1.3.0` run
+of 2026-10-28 2:48, both before the live job existed - add the `live`
+legs; C CI on the tag 2-6 minutes depending on the wolfSSL leg's cache),
+then check the pre-release: two archives + `SHA256SUMS`. A red `live` leg
+in the release run means there is no pre-release: fix and tag the next
+rc. Test as a user
 would - for a 2.0 rc the Linux asset is the gate, the Windows one when a
 Windows machine is at hand:
 
@@ -170,7 +184,8 @@ Windows machine is at hand:
    `--insecure`), `ext list`, a pairing, the wizard on a spare unit.
 
 A broken candidate is fixed on `development` and replaced by the next rc
-number; delete the bad pre-release in the GitHub UI and its tag if you want
+number; delete the bad pre-release in the GitHub UI (if one was published -
+a red `live` leg publishes none) and its tag if you want
 (`git push --delete origin c-v2.0.0-rc1 && git tag -d c-v2.0.0-rc1`).
 
 ### 2. Final release
@@ -208,4 +223,5 @@ git push origin c-v2.0.0
 
 Keep `--cleanup=whitespace`: without it git drops every line starting with
 `#`, and the Markdown headings vanish from the release text. Then check the
-run and the release, and smoke-test the published assets once more.
+run (its `live` legs green, then the publish) and the release, and
+smoke-test the published assets once more.

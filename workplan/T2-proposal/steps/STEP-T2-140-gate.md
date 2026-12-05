@@ -23,8 +23,8 @@ REQs it implements are approved. Milestone gate (chore). Remaining; blocked on (
 
 **Definition of done**
 - [ ] pin HEM_TOOL_SDK_TAG 2.0.0 (submodule v2.0.0, package encedo-hem-2.0.0-*), suite green, a dispatched live job green on it - run id
-- [ ] a c-v2.0.0-rcN built on the final pin and smoke-tested as in STEP-T2-130 (the pin move changes the shipped binary; c/docs/RELEASING.md 'an rc of the same code was tested') - proposed default, DECISIONS-TO-CONFIRM item 53
+- [ ] a c-v2.0.0-rcN built on the final pin - its release run's `live` legs green before the pre-release is published (C release waits for them; a red leg publishes nothing) - and smoke-tested as in STEP-T2-130 (the pin move changes the shipped binary; c/docs/RELEASING.md 'an rc of the same code was tested') - proposed default, DECISIONS-TO-CONFIRM item 53
 - [ ] attended physical run recorded (the checks named in Notes)
 - [ ] docs checklist: root README (implementations table, versions and dates, Download), c/README.md, KNOWN-ISSUES.md, c/docs/RELEASING.md 'Final release'
 - [ ] ARCHITECTURE section 7 T2 gate passed; TRACE regenerated (C column: every approved REQ implemented / verified or named with its reason)
-- [ ] c-v2.0.0 suggested to the user (merge development -> main, annotated tag)
+- [ ] c-v2.0.0 suggested to the user (merge development -> main, annotated tag); its release run publishes only after its `live` legs passed on the tag - run id

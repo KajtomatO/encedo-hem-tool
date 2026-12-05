@@ -36,7 +36,7 @@
 #   request pacing and one attempt per test, as in CI (REQ-PKG-005).
 #
 # playground: HEM_PLAYGROUND_SRC (default ../../hem-playground, a checkout at
-#   the commit .github/workflows/c-ci.yml pins; its tracked files are copied,
+#   the commit .github/workflows/c-live.yml pins; its tracked files are copied,
 #   so its .env / compose.override.yaml stay out) or, when absent, a clone of
 #   github.com/encedo/hem-playground at that commit; the copy, the generated
 #   .env, the passphrase and master-secret files live in HEM_PLAYGROUND_WORK
@@ -170,12 +170,13 @@ PG_PROJECT="${HEM_PLAYGROUND_PROJECT:-hemtool-pg}"
 PG_URL=https://test.localhost
 PG_HOST=test.localhost
 
-# The hem-playground commit the CI `live` job pins - one source of truth.
+# The hem-playground commit the CI `live` job pins (the reusable workflow
+# c-live.yml, called by C CI and C release) - one source of truth.
 pg_pin() {
   local pin
   pin=$(sed -n -E 's/^[[:space:]]+ref:[[:space:]]+([0-9a-f]{40})[[:space:]]*$/\1/p' \
-          ../.github/workflows/c-ci.yml | head -n 1)
-  [[ -n $pin ]] || die "cannot read the hem-playground pin from .github/workflows/c-ci.yml"
+          ../.github/workflows/c-live.yml | head -n 1)
+  [[ -n $pin ]] || die "cannot read the hem-playground pin from .github/workflows/c-live.yml"
   printf '%s' "$pin"
 }
 
