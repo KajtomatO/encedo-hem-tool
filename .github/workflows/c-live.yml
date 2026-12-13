@@ -86,11 +86,14 @@ jobs:
       # of it is a commit of this file; ./dev playground reads it from here).
       # Its base images and the Alpine openssl package float: their digests /
       # version go to the job summary.
+      # With the SDK pin at v2.0.0 (2026-12-13): c740331, the commit the SDK's
+      # v2.0.0 live job pins (hem-playground main of 2026-12-13, firmware
+      # string v1.3.1-sim); f475f49 before it (SDK v2.0.0-rc1).
       - name: Check out hem-playground (pinned commit)
         uses: actions/checkout@v5
         with:
           repository: encedo/hem-playground
-          ref: f475f49f0d85c915977a7e0544720f994b75ea17
+          ref: c740331faca2835cb5ce883f5ea39add7b1c1330
           path: hem-playground
           persist-credentials: false
 

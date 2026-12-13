@@ -25,8 +25,8 @@
 #           c-live.yml only; none of the flags removed in 2.0.0
 #           (--passphrase, --master-words, --master-secret-hex) in any of
 #           the three; and the release waiting for the live job - the
-#           criterion of REQ-PKG-003 rev 5, a draft revision in
-#           workplan/T2-proposal/revised/)
+#           criterion of REQ-PKG-003 rev 6 (introduced in rev 5), a
+#           draft)
 #
 # Run as a CTest (label `unit`):
 #   cmake -DHEM_CI_WORKFLOW=<repo>/.github/workflows/c-ci.yml

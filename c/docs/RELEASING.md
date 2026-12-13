@@ -13,6 +13,13 @@ candidate may be proven on the virtual HEM only; the final release needs
 the SDK's final release and a physical device (user decision 2026-12-05;
 "Release gate" below).
 
+**State (2026-12-13):** the pin is the SDK's final **2.0.0**
+(`HEM_TOOL_SDK_VERSION 2.0.0`, `HEM_TOOL_SDK_TAG 2.0.0`, `c/sdk` at
+`v2.0.0`), and the live job's hem-playground pin is `c740331`, the commit
+the SDK's v2.0.0 live job pins. `c-v2.0.0-rc1` was built on the SDK's
+`2.0.0-rc1`; the next candidate, `c-v2.0.0-rc2`, is the rc on the final
+SDK pin that the final `c-v2.0.0` needs ("Release gate").
+
 ## What the workflow does
 
 | Trigger | Result |
@@ -48,8 +55,8 @@ checks every file and that no name appears twice. It is the only job with
   text (Markdown; the workflow appends the checksums).
 - **The SDK pin agrees** — `cmake/sdk-version.cmake` holds the SDK's
   version (`HEM_TOOL_SDK_VERSION`, e.g. `2.0.0`) and its release label
-  (`HEM_TOOL_SDK_TAG`, e.g. `2.0.0-rc1`; the version or the version plus
-  `-rcN`). The submodule's commit carries the tag `v<label>` (checked by
+  (`HEM_TOOL_SDK_TAG`, e.g. `2.0.0`, or `2.0.0-rc1` for an SDK rc; the
+  version or the version plus `-rcN`). The submodule's commit carries the tag `v<label>` (checked by
   the configure and in every CI leg); the fetched package is the label's -
   line 1 of its `README.txt` names it - and its CMake version is the
   pinned version. An SDK rc builds as its final version, so only the label
@@ -83,7 +90,7 @@ tool; moving to a new SDK major is a major of hem-tool.
 
 1. Edit `cmake/sdk-version.cmake`: `HEM_TOOL_SDK_VERSION` (the SDK's
    `project(VERSION)`, e.g. `2.0.0`) and `HEM_TOOL_SDK_TAG` (the release
-   label, e.g. `2.0.0-rc1`, or `2.0.0` for the final).
+   label, e.g. `2.0.0`, or `2.0.0-rc1` for an SDK rc).
 2. `git -C sdk fetch --tags && git -C sdk checkout v<label>`; commit both.
 3. `./dev ci`, `./dev test unit --wolfssl` and `./dev test unit --asan`
    (the test support - `ehem::test-support`, the fake transport and the
@@ -94,9 +101,16 @@ tool; moving to a new SDK major is a major of hem-tool.
    and its asserts against the real package.
 5. If the SDK's CI `live` job moved its hem-playground pin, move the
    `ref:` of the `live` job in `.github/workflows/c-live.yml` to the same
-   commit (`./dev playground` reads it from there); then
+   commit (`./dev playground up` reads it from there and clones
+   hem-playground at it); then
    `./dev playground up --policy none && ./dev test it --playground &&
-   ./dev test disposable --playground && ./dev playground down`.
+   ./dev test disposable --playground && ./dev playground down`. Before
+   moving it, read what changed in hem-playground between the two commits
+   (`git log`, and `git diff` of `server/` - the simulated device): the
+   move f475f49 -> c740331 with the SDK's v2.0.0 (2026-12-13) changed the
+   Manager's web UI, the playground page's CSS and an optional
+   Manager-commit build argument (no-op when unset) only - nothing under
+   `server/sim/`, the firmware string still `v1.3.1-sim`.
 6. Push; the package-mode CI legs repeat step 4 on both platforms. Then
    dispatch the `live` job (next section) on the branch.
 
@@ -135,8 +149,8 @@ image pulls).
 - **The final** (`c-v<version>`) needs, in this order: the SDK's final
   release published and pinned (label without `-rc`; "Bumping the SDK
   pin"); CI and the `live` job green on it; an rc built on that pin (the
-  pin move changes the shipped binary - proposed for 2.0.0, awaiting the
-  user's decision); an attended run on a physical
+  pin move changes the shipped binary - the user's decision of 2026-12-05,
+  T2 decision 53: for 2.0.0 that is `c-v2.0.0-rc2`); an attended run on a physical
   device on firmware 1.3.x (checklist in step 2 below) recorded in the
   owning REQs; then the merge to `main` and the tag.
 
@@ -154,8 +168,8 @@ published tag.
 git switch development && git pull
 git status                      # clean
 gh workflow run c-ci.yml --ref development     # the live job on the commit; wait: green
-git tag -a c-v2.0.0-rc1 -m "hem-tool 2.0.0-rc1 - <what this candidate is for>"
-git push origin c-v2.0.0-rc1
+git tag -a c-v2.0.0-rc2 -m "hem-tool 2.0.0-rc2 - <what this candidate is for>"
+git push origin c-v2.0.0-rc2
 ```
 
 Wait for the runs (Actions -> c-release, with its `live` legs - the
@@ -186,7 +200,7 @@ Windows machine is at hand:
 A broken candidate is fixed on `development` and replaced by the next rc
 number; delete the bad pre-release in the GitHub UI (if one was published -
 a red `live` leg publishes none) and its tag if you want
-(`git push --delete origin c-v2.0.0-rc1 && git tag -d c-v2.0.0-rc1`).
+(`git push --delete origin c-v2.0.0-rc2 && git tag -d c-v2.0.0-rc2`).
 
 ### 2. Final release
 
@@ -194,11 +208,12 @@ Before tagging:
 
 - the milestone gate has passed (ARCHITECTURE.md §7) and an rc of the same
   code was tested - **2.0:** the same code includes the SDK pin, so the
-  final 2.0.0 needs an rc built on the final SDK (proposed, awaiting the
-  user's decision; the alternative is an explicit exemption here);
+  final 2.0.0 needs an rc built on the final SDK (the user's decision of
+  2026-12-05: `c-v2.0.0-rc2`, on the SDK 2.0.0 pinned 2026-12-13);
 - **2.0:** the SDK's final release is pinned - `HEM_TOOL_SDK_TAG` without
-  `-rc` (else `package.sh` refuses the tag), the submodule at that tag -
-  and CI plus a dispatched `live` run are green on it;
+  `-rc` (else `package.sh` refuses the tag), the submodule at that tag
+  (done 2026-12-13: `2.0.0`, `v2.0.0`) - and CI plus a dispatched `live`
+  run are green on it;
 - **2.0:** the attended run on a physical device on firmware 1.3.x is
   recorded in the owning REQs: `status`, `checkin`, `keys list`, a
   `sign` / `verify`, `cert-install` and `tls-recover` succeeding,
