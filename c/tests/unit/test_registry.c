@@ -12,10 +12,11 @@
  *           shows only that command's options and its own exit codes plus
  *           the common ones; the top page folds a subcommand family into
  *           one line per auth group, shows no command option, names the
- *           common codes 12 / 13-14 / 15 / 16 and stays within 45 lines;
+ *           common codes; rev 7: no line cap, every line within 80
+ *           columns and ASCII, the common codes one row each;
  *           every family has a summary; unknown names are refused),
- *           REQ-TOOL-024 / REQ-TOOL-025 (the top page's exit-12 note and
- *           the --version usage line, within the 45-line cap),
+ *           REQ-TOOL-024 / REQ-TOOL-025 (the top page's exit-12 row and
+ *           the --version usage line),
  *           REQ-TOOL-039 (every documented option and every shared option
  *           is accepted by its command; an option the command does not take
  *           is refused with exit 2 naming the option and the command;
@@ -34,17 +35,20 @@
  *           3 / 4 and 3 / 4 / 5; the top page folds otp / defrag and lists
  *           config),
  *           REQ-TOOL-020 (the final CLI pass: the top page lists every
- *           family and every top-level command, every command has a page,
- *           at most 45 lines),
+ *           family and every top-level command, every command has a page;
+ *           rev 7: every top-level command on its own line),
  *           REQ-TOOL-020 rev 6 / REQ-TOOL-021 rev 6 / REQ-TOOL-039 rev 2
  *           (--passphrase, --master-words, --master-secret-hex: no row, no
  *           option of any command),
  *           REQ-TOOL-021 rev 7 / REQ-TOOL-028 rev 9 (the init-device page
  *           and --disk0-size row state Encedo Manager's disk0 default; the
  *           init-wizard page names the status read before the confirmation),
- *           REQ-TOOL-020 rev 6 (the compaction rules: sign|verify share one
- *           line, --cacert FILE | --insecure and --mobile [--timeout SEC]
- *           fold, one closing line; every shared option still on the page),
+ *           REQ-TOOL-028 rev 10 (the wizard's top-page line, like every
+ *           line of the page, within 80 columns),
+ *           REQ-TOOL-020 rev 7 (the rev 6 compactions are gone: sign and
+ *           verify, --cacert FILE and --insecure, --mobile and --timeout SEC
+ *           each on their own line; the closing block lists every common
+ *           exit code),
  *           REQ-TOOL-055 .. 058 (verify, ecdh, mac gen / verify: bearer
  *           class; their options accepted, a foreign one refused; the pages
  *           name the three --sig / --mac forms, the raw-secret rule, the
@@ -57,8 +61,15 @@
  *           secret outputs, UNVERIFIED and the verifier checks, the raw
  *           public-key form and the same-key exit 16; the exit-3 rows of
  *           decrypt / unwrap; the top page folds cipher / attest and lists
- *           import in the keys line; the top page is exactly the 45 lines
- *           of REQ-TOOL-020 rev 6)
+ *           import in the keys line),
+ *           REQ-TOOL-068 rev 2 (the commands that refuse http:// are the
+ *           table's: the key and crypto commands, attest token only with a
+ *           KID, keys types none; a URL without the https:// / http://
+ *           scheme, with a misspelt or another scheme, without a host or
+ *           with blanks around it is exit 2 naming the source, the reason
+ *           and the fix - the host kept, none guessed - then the http://
+ *           and the https:// commands from the same table; HTTP:// /
+ *           HTTPS:// lowered into a copy)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -106,6 +117,25 @@ static char *render_cmd(const char *cmd, const char *sub, int expect_rc)
     s = slurp(f);
     fclose(f);
     return s;
+}
+
+/* REQ-TOOL-020 rev 7: the top page has no line cap; every line fits 80
+ * columns and is ASCII (REQ-TOOL-029). Returns the line count. */
+static size_t assert_top_fits(const char *top)
+{
+    size_t lines = 0, col = 0;
+    const char *p;
+    for (p = top; *p != '\0'; p++) {
+        assert_true((unsigned char)*p < 0x80);
+        if (*p == '\n') {
+            lines++;
+            col = 0;
+        } else {
+            col++;
+            assert_true(col <= 80);
+        }
+    }
+    return lines;
 }
 
 /* REQ-TOOL-019: registry completeness — every command fully described. */
@@ -226,52 +256,68 @@ static void test_manual_recovery_section(void **state)
     free(s);
 }
 
-/* REQ-TOOL-020: the top page carries NO command-specific options and
- * stays around one screen. */
+/* REQ-TOOL-020: the top page carries NO command-specific options; rev 7:
+ * no line cap, every line within 80 columns, every shared option and every
+ * top-level command on its own line, the common exit codes one row each. */
 static void test_top_page_shape(void **state)
 {
     (void)state;
     char *top = render_top();
-    size_t lines = 0;
-    const char *p;
     assert_null(strstr(top, "--sigctx"));   /* sign-only */
     assert_null(strstr(top, "--wait"));     /* reboot-only */
     assert_null(strstr(top, "--label-prefix"));
     assert_non_null(strstr(top, "--mobile"));  /* shared options ARE here */
     /* verifies: REQ-TOOL-020 rev 6 - --passphrase was removed in 2.0.0:
-     * no row; the options header names the passphrase sources. */
+     * no row; the passphrase sources follow the options. */
     assert_null(strstr(top, "--passphrase"));
     assert_null(strstr(top, "DEPRECATED"));
-    assert_non_null(strstr(top, "connection/auth options (every command; "
-                                "passphrase: EHEM_PASSPHRASE or a hidden "
-                                "prompt):"));
+    assert_non_null(strstr(top, "\nconnection/auth options (every "
+                                "command):\n"));
+    assert_non_null(strstr(top, "\n  (passphrase: EHEM_PASSPHRASE, else a "
+                                "hidden prompt on the terminal)\n"));
     assert_non_null(strstr(top, HEM_TOOL_DEFAULT_URL));
     assert_non_null(strstr(top, "help <command>"));
     assert_non_null(strstr(top, "hem-tool --version"));  /* REQ-TOOL-025 */
-    /* REQ-TOOL-024 / 031 / 032 / 018: the common codes above 2. */
-    /* REQ-TOOL-020 rev 6 rule 4: one closing line. */
-    assert_non_null(strstr(top, "\nexit codes: 12 crypto library, 13/14 "
-                                "mobile, 15 firmware < 1.3.0, 16 device "
-                                "state; more: help <command>\n"));
-    assert_non_null(strstr(top, "exit 13 = no answer, 14 = rejected"));
-    /* Rules 2 and 3: the folded shared options; every one still named. */
-    assert_non_null(strstr(top, "\n  --cacert FILE | --insecure  verify TLS"));
-    assert_non_null(strstr(top, "\n  --mobile [--timeout SEC]    push to the "
-                                "paired phone"));
+    /* verifies: REQ-TOOL-020 rev 7 - every shared option on its own line
+     * (the rev 6 folds are gone). */
     assert_non_null(strstr(top, "\n  --url URL          device base URL"));
-    assert_null(strstr(top, "\n  --insecure"));
-    assert_null(strstr(top, "\n  --timeout"));
-    /* Rule 1: sign and verify share one line in the bearer group. */
-    assert_non_null(strstr(top, "\n  sign|verify      sign a message / check "
-                                "a signature with a device key"));
-    assert_null(strstr(top, "\n  sign             "));
-    assert_null(strstr(top, "\n  verify           "));
+    assert_non_null(strstr(top, "\n  --cacert FILE      verify TLS"));
+    assert_non_null(strstr(top, "\n  --insecure         skip TLS"));
+    assert_non_null(strstr(top, "\n  --mobile           one push"));
+    assert_non_null(strstr(top, "\n  --timeout SEC      with --mobile"));
+    assert_null(strstr(top, "--cacert FILE | --insecure"));
+    assert_null(strstr(top, "--mobile [--timeout SEC]"));
+    /* sign and verify each on their own line in the bearer group. */
+    assert_non_null(strstr(top, "\n  sign             sign a message with "
+                                "a device key"));
+    assert_non_null(strstr(top, "\n  verify           check a signature "
+                                "with a device key"));
+    assert_null(strstr(top, "sign|verify"));
+    /* verifies: REQ-TOOL-020 rev 7, REQ-TOOL-024 / 031 / 032 / 018 - the
+     * closing block: every common code one row (the conformance gate
+     * compares the rows with conformance/exit-codes.json). */
+    assert_null(strstr(top, "exit codes: 12"));
+    assert_non_null(strstr(top, "\nexit codes (every command; its own codes: "
+                                "hem-tool help <command>):\n"
+                                "  0   success\n"
+                                "  1   failure - "));
+    assert_non_null(strstr(top, "\n  2   usage error - refused before "
+                                "anything was sent\n"
+                                "  12  the SDK's crypto library"));
+    assert_non_null(strstr(top, "\n  13  --mobile: the push was not answered "
+                                "in time\n"
+                                "  14  --mobile: the push was rejected on the "
+                                "phone\n"
+                                "  15  device firmware not supported"));
+    assert_non_null(strstr(top, "\n  16  the device's state forbids it"));
     assert_null(strstr(top, "--hkdf"));
     assert_null(strstr(top, "--peer-pub"));
-    for (p = top; *p != '\0'; p++) {
-        lines += (*p == '\n');
-    }
-    assert_true(lines <= 45);
+    /* verifies: REQ-TOOL-020 rev 8 - the keys / cipher family summaries
+     * within 80 columns, the AEAD named in full. */
+    assert_non_null(strstr(top, "rm|update - device keys\n"));
+    assert_non_null(strstr(top, "wrap|unwrap - AES-CBC/GCM, "
+                                "ChaCha20-Poly1305\n"));
+    (void)assert_top_fits(top);   /* 80 columns, ASCII; no line cap */
     free(top);
 }
 
@@ -306,6 +352,16 @@ static void test_top_page_folds_families(void **state)
     assert_true(e > g2 && e < g3);
     assert_true(kt > g1 && kt < g2);
     assert_true(ep > g3);
+    /* verifies: REQ-TOOL-019 rev 6 - sign and verify, each on its own
+     * line, in the bearer group. */
+    {
+        const char *sg = strstr(top, "\n  sign             ");
+        const char *vf = strstr(top, "\n  verify           ");
+        assert_non_null(sg);
+        assert_non_null(vf);
+        assert_true(sg > g2 && sg < g3);
+        assert_true(vf > g2 && vf < g3);
+    }
     /* once each; no unfolded member line */
     assert_null(strstr(k + 1, "\n  keys             "));
     assert_null(strstr(top, "keys list"));
@@ -520,7 +576,7 @@ static void test_crypto_commands(void **state)
         { "xwing", "encaps" }, { "xwing", "decaps" }, { "kdf", NULL } };
     char buf[512], *s, *top;
     const char *p;
-    size_t i, lines = 0;
+    size_t i;
     (void)state;
 
     for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
@@ -598,17 +654,14 @@ static void test_crypto_commands(void **state)
     assert_non_null(strstr(s, "hpke open"));
     free(s);
 
-    /* The top page: one line per family, kdf its own line, <= 45 lines. */
+    /* The top page: one line per family, kdf its own line, 80 columns. */
     top = render_top();
     assert_non_null(strstr(top, "\n  hpke             seal|open - "));
     assert_non_null(strstr(top, "\n  xwing            pub|encaps|decaps - "));
     assert_non_null(strstr(top, "\n  kdf              "));
     assert_null(strstr(top, "hpke seal"));
     assert_null(strstr(top, "xwing decaps"));
-    for (p = top; *p != '\0'; p++) {
-        lines += (*p == '\n');
-    }
-    assert_true(lines <= 45);
+    (void)assert_top_fits(top);
     free(top);
 }
 
@@ -700,8 +753,7 @@ static void test_ops2_commands(void **state)
         { "cipher", "unwrap" }, { "attest", "show" }, { "attest", "token" },
         { "keys", "import" } };
     char buf[512], *s, *top;
-    const char *p;
-    size_t i, lines = 0;
+    size_t i;
     (void)state;
 
     for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
@@ -785,10 +837,7 @@ static void test_ops2_commands(void **state)
     assert_non_null(strstr(top, "UNVERIFIED"));
     assert_null(strstr(top, "keys import"));
     assert_null(strstr(top, "cipher wrap"));
-    for (p = top; *p != '\0'; p++) {
-        lines += (*p == '\n');
-    }
-    assert_int_equal((int)lines, 45);       /* REQ-TOOL-020 rev 6 */
+    (void)assert_top_fits(top);             /* REQ-TOOL-020 rev 7 */
     free(top);
 }
 
@@ -901,10 +950,10 @@ static void test_otpsys_commands(void **state)
 
 /* REQ-TOOL-020 (the final CLI pass): the top page names every family and
  * every top-level command - nothing is reachable only by knowing its name -
- * and every command renders its own page; at most 45 lines. */
+ * and every command renders its own page; every line within 80 columns. */
 static void test_top_page_lists_everything(void **state)
 {
-    size_t nf = 0, nc = 0, i, lines = 0;
+    size_t nf = 0, nc = 0, i;
     const hem_family *fams = hem_registry_families(&nf);
     const hem_command *cmds = hem_registry_commands(&nc);
     char *top = render_top();
@@ -925,15 +974,10 @@ static void test_top_page_lists_everything(void **state)
     for (i = 0; i < nc; i++) {
         char *page;
         if (cmds[i].family == NULL) {
-            char line[40], first[40], second[40];
+            /* REQ-TOOL-020 rev 7: its own line (no shared lines). */
+            char line[40];
             snprintf(line, sizeof line, "\n  %-16s ", cmds[i].name);
-            /* or in a shared line (REQ-TOOL-020 rev 6 rule 1) */
-            snprintf(first, sizeof first, "\n  %s|", cmds[i].name);
-            snprintf(second, sizeof second, "|%s ", cmds[i].name);
-            if (strstr(top, line) == NULL) {
-                assert_true(strstr(top, first) != NULL ||
-                            strstr(top, second) != NULL);
-            }
+            assert_non_null(strstr(top, line));
         }
         page = render_cmd(cmds[i].family != NULL ? cmds[i].family
                                                  : cmds[i].name,
@@ -942,10 +986,7 @@ static void test_top_page_lists_everything(void **state)
         assert_non_null(strstr(page, cmds[i].synopsis));
         free(page);
     }
-    for (p = top; *p != '\0'; p++) {
-        lines += (*p == '\n');
-    }
-    assert_true(lines <= 45);
+    (void)assert_top_fits(top);
     free(top);
 }
 
@@ -1068,6 +1109,215 @@ static void test_url_resolution(void **state)
     fclose(err);
 }
 
+/* REQ-TOOL-068: the one table of the commands that refuse http:// - the
+ * set of DECISIONS item 29 (accepted 2026-12-13). */
+static void test_https_only_commands(void **state)
+{
+    static const char *const https_only[][2] = {
+        { "keys", "list" }, { "keys", "pub" }, { "keys", "gen" },
+        { "keys", "import" }, { "keys", "rm" }, { "keys", "update" },
+        { "sign", NULL }, { "verify", NULL }, { "random", NULL },
+        { "ecdh", NULL }, { "kdf", NULL }, { "ext", "list" },
+        { "mac", "gen" }, { "mac", "verify" },
+        { "cipher", "encrypt" }, { "cipher", "decrypt" },
+        { "cipher", "wrap" }, { "cipher", "unwrap" },
+        { "hpke", "seal" }, { "hpke", "open" },
+        { "xwing", "pub" }, { "xwing", "encaps" }, { "xwing", "decaps" },
+        { "otp", "code" }, { "otp", "verify" }, { "otp", "derive" } };
+    static const char *const http_ok[] = { "status", "checkin", "config",
+        "init-device", "init-wizard", "tls-recover", "recovery",
+        "wipe-device", "cert-install", "reboot", "selftest" };
+    size_t nc = 0, i, k, n_https = 0;
+    const hem_command *cmds = hem_registry_commands(&nc);
+    (void)state;
+
+    for (i = 0; i < sizeof https_only / sizeof https_only[0]; i++) {
+        const hem_command *c = hem_registry_find(https_only[i][0],
+                                                 https_only[i][1]);
+        assert_non_null(c);
+        assert_true(hem_registry_needs_https(c, 0));
+        assert_true(hem_registry_needs_https(c, 1));
+    }
+    /* attest token: only with a KID; attest show never. */
+    assert_false(hem_registry_needs_https(hem_registry_find("attest", "token"),
+                                          0));
+    assert_true(hem_registry_needs_https(hem_registry_find("attest", "token"),
+                                         1));
+    assert_false(hem_registry_needs_https(hem_registry_find("attest", "show"),
+                                          1));
+    assert_false(hem_registry_needs_https(hem_registry_find("keys", "types"),
+                                          0));
+    assert_true(hem_registry_needs_https(NULL, 0));   /* fail closed */
+    /* Nothing else refuses http://. */
+    for (k = 0; k < nc; k++) {
+        if (hem_registry_needs_https(&cmds[k], 0)) {
+            n_https++;
+        }
+    }
+    assert_int_equal((int)n_https,
+                     (int)(sizeof https_only / sizeof https_only[0]));
+    for (k = 0; k < sizeof http_ok / sizeof http_ok[0]; k++) {
+        const hem_command *c = hem_registry_find(http_ok[k], NULL);
+        assert_non_null(c);
+        assert_false(hem_registry_needs_https(c, 0));
+    }
+    assert_false(hem_registry_needs_https(hem_registry_find("defrag", "check"),
+                                          0));
+    assert_false(hem_registry_needs_https(hem_registry_find("logs", "get"), 0));
+    assert_false(hem_registry_needs_https(hem_registry_find("ext", "pair"), 0));
+}
+
+/* REQ-TOOL-068: hem_tool_check_url - the scheme check, its message and the
+ * lowered copy. */
+static char *check_url(const char *url, const char *source, int want,
+                       char **fixed)
+{
+    FILE *err = tmpfile();
+    char *msg;
+    assert_non_null(err);
+    assert_int_equal(hem_tool_check_url(url, source, fixed, err), want);
+    msg = slurp(err);
+    fclose(err);
+    return msg;
+}
+
+static void test_url_scheme(void **state)
+{
+    char *msg, *fixed = (char *)"unset";
+    const char *p;
+    (void)state;
+
+    /* Correct URLs pass silently, nothing copied. */
+    msg = check_url("https://prod.ence.do", "--url", 0, &fixed);
+    assert_string_equal(msg, "");
+    assert_null(fixed);
+    free(msg);
+    msg = check_url("http://192.168.7.1", "EHEM_URL", 0, &fixed);
+    assert_string_equal(msg, "");
+    assert_null(fixed);
+    free(msg);
+    msg = check_url(HEM_TOOL_DEFAULT_URL, NULL, 0, &fixed);
+    assert_string_equal(msg, "");
+    free(msg);
+
+    /* The scheme in another case: accepted, lowered into a copy. */
+    msg = check_url("HTTPS://Prod.ence.do/x", "--url", 0, &fixed);
+    assert_string_equal(msg, "");
+    assert_non_null(fixed);
+    assert_string_equal(fixed, "https://Prod.ence.do/x");
+    free(fixed);
+    free(msg);
+    msg = check_url("Http://h", "EHEM_URL", 0, &fixed);
+    assert_string_equal(fixed, "http://h");
+    free(fixed);
+    free(msg);
+
+    /* No scheme, from --url: the source, the requirement, the fix; then
+     * where http:// is allowed and for what, and the https:// commands. */
+    msg = check_url("prod.ence.do", "--url", 2, &fixed);
+    assert_null(fixed);
+    assert_non_null(strstr(msg, "error: --url prod.ence.do has no scheme - "
+                                "https:// or http:// is required\n"
+                                "  give https://prod.ence.do\n"));
+    assert_non_null(strstr(msg, "http:// is for a device without its TLS "
+                                "certificate (uninitialised, wiped,\n"
+                                "  or HTTPS lost) - these commands take it:\n"
+                                "    status, checkin, init-device, "
+                                "init-wizard, attest show,\n"));
+    p = strstr(msg, "the key and crypto commands need https://:\n");
+    assert_non_null(p);
+    /* the http:// list (before p) and the https:// list (after p) */
+    assert_non_null(strstr(msg, "attest token (without KID)"));
+    assert_true(strstr(msg, "attest token (without KID)") < p);
+    assert_true(strstr(msg, "tls-recover") < p);
+    assert_true(strstr(msg, "recovery") < p);
+    assert_true(strstr(msg, "config") < p);
+    assert_true(strstr(msg, "defrag") < p);
+    assert_true(strstr(msg, "wipe-device") < p);
+    assert_non_null(strstr(p, "    keys, sign, verify, random, ecdh, mac, "
+                              "cipher, hpke, xwing, kdf, otp,\n"));
+    assert_non_null(strstr(p, "attest token KID"));
+    assert_non_null(strstr(p, "ext list"));
+    assert_null(strstr(p, "keys types"));
+    assert_null(strstr(msg, "keys types"));
+    /* the fixed lines (after the two echoing the URL): 80 columns, ASCII */
+    (void)assert_top_fits(strchr(strchr(msg, '\n') + 1, '\n') + 1);
+    free(msg);
+
+    /* From EHEM_URL; another scheme; no host. */
+    msg = check_url("prod.ence.do", "EHEM_URL", 2, &fixed);
+    assert_non_null(strstr(msg, "error: EHEM_URL prod.ence.do has no scheme"));
+    assert_non_null(strstr(msg, "  give https://prod.ence.do\n"));
+    free(msg);
+    msg = check_url("ftp://prod.ence.do", "--url", 2, &fixed);
+    assert_non_null(strstr(msg, "error: --url ftp://prod.ence.do - only "
+                                "https:// or http:// is allowed\n"
+                                "  give https://prod.ence.do\n"));
+    assert_non_null(strstr(msg, "these commands take it:"));
+    free(msg);
+    msg = check_url("https://", "--url", 2, &fixed);
+    assert_non_null(strstr(msg, "error: --url https:// names no host\n"
+                                "  give https://<host>\n"));
+    assert_non_null(strstr(msg, "these commands take it:"));
+    assert_null(strstr(msg, HEM_TOOL_DEFAULT_HOSTNAME));   /* no guessed host */
+    free(msg);
+    msg = check_url("ftp://", "--url", 2, &fixed);
+    assert_non_null(strstr(msg, "error: --url ftp:// - only https:// or "
+                                "http:// is allowed\n"
+                                "  give https://<host>\n"));
+    assert_null(strstr(msg, HEM_TOOL_DEFAULT_HOSTNAME));
+    free(msg);
+
+    /* A misspelt http(s) scheme: the host after it kept, not the whole
+     * string; a host merely starting with "http" is a host. */
+    {
+        static const char *const misspelt[] = {
+            "http:/prod.ence.do", "https:prod.ence.do", "https//prod.ence.do",
+            "HTTP:prod.ence.do", "https:://prod.ence.do", "https:///prod.ence.do",
+        };
+        size_t i;
+        char want[128];
+        for (i = 0; i < sizeof misspelt / sizeof misspelt[0]; i++) {
+            msg = check_url(misspelt[i], "EHEM_URL", 2, &fixed);
+            assert_null(fixed);
+            snprintf(want, sizeof want, "error: EHEM_URL %s has a misspelt "
+                     "scheme - https:// or http:// is required\n"
+                     "  give https://prod.ence.do\n", misspelt[i]);
+            assert_non_null(strstr(msg, want));
+            assert_non_null(strstr(msg, "these commands take it:"));
+            free(msg);
+        }
+    }
+    msg = check_url("httpbin.org", "--url", 2, &fixed);
+    assert_non_null(strstr(msg, "error: --url httpbin.org has no scheme - "
+                                "https:// or http:// is required\n"
+                                "  give https://httpbin.org\n"));
+    free(msg);
+    msg = check_url("://prod.ence.do", "--url", 2, &fixed);
+    assert_non_null(strstr(msg, "has no scheme - https:// or http:// is "
+                                "required\n  give https://prod.ence.do\n"));
+    free(msg);
+
+    /* Blanks around the URL: refused as such (quoted), the URL without
+     * them given; a correct one inside them needs no http:// note. */
+    msg = check_url(" https://127.0.0.1:1", "--url", 2, &fixed);
+    assert_null(fixed);
+    assert_string_equal(msg, "error: --url ' https://127.0.0.1:1' has blanks "
+                             "around it\n  give https://127.0.0.1:1\n");
+    free(msg);
+    msg = check_url("HTTP://192.168.7.1\r\n", "EHEM_URL", 2, &fixed);
+    assert_string_equal(msg, "error: EHEM_URL 'HTTP://192.168.7.1\\r\\n' has "
+                             "blanks around it\n"
+                             "  give http://192.168.7.1\n");
+    free(msg);
+    msg = check_url("  prod.ence.do ", "EHEM_URL", 2, &fixed);
+    assert_non_null(strstr(msg, "error: EHEM_URL '  prod.ence.do ' has no "
+                                "scheme - https:// or http:// is required\n"
+                                "  give https://prod.ence.do\n"));
+    assert_non_null(strstr(msg, "these commands take it:"));
+    free(msg);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1086,6 +1336,8 @@ int main(void)
         cmocka_unit_test(test_otpsys_commands),
         cmocka_unit_test(test_top_page_lists_everything),
         cmocka_unit_test(test_url_resolution),
+        cmocka_unit_test(test_https_only_commands),
+        cmocka_unit_test(test_url_scheme),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

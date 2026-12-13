@@ -30,7 +30,8 @@
  *             REQ-TOOL-057 / 058 (`mac gen` / `mac verify`),
  *             REQ-TOOL-059 / 060 / 062 / 063 (`cipher encrypt` / `decrypt` /
  *             `wrap` / `unwrap`), REQ-TOOL-064 / 065 (`attest show` /
- *             `token`), REQ-TOOL-066 (`keys import`)
+ *             `token`), REQ-TOOL-066 (`keys import`), REQ-TOOL-068 (the
+ *             device URL's scheme, checked before any context is made)
  *
  * Consumes ONLY the public headers in include/ehem/ — it doubles as living
  * documentation of the API and as the manual driver for the M1/M2 gates.
@@ -366,16 +367,38 @@ static int make_ctx(const cli_opts *o, ehem_ctx **out)
 /* The key and crypto operations (/api/keymgmt/, /api/crypto/) are TLS-only
  * in the device library (an http:// context is refused before any request);
  * the CLI refuses an http:// URL first, so not even the firmware check or a
- * login goes out (REQ-TOOL-008/009/010/011, REQ-TOOL-033 "Order"). */
-static int crypto_url_ok(const cli_opts *o, const char *what)
+ * login goes out (REQ-TOOL-008/009/010/011, REQ-TOOL-033 "Order"). Which
+ * commands refuse it is registry data (REQ-TOOL-068: the same table lists
+ * the commands that take http:// when a URL has no scheme). `cmd` / `sub`
+ * name the command as the registry does (`sub` NULL for a top-level one);
+ * `with_kid`: attest token was given a KID. The URL's scheme is lower case
+ * here (hem_tool_check_url in main). */
+static int crypto_url_ok(const cli_opts *o, const char *cmd, const char *sub,
+                         int with_kid)
 {
-    if (o->url != NULL && strncmp(o->url, "http://", 7) == 0) {
-        fprintf(stderr, "error: %s needs the device's https:// URL - key "
-                        "and crypto operations are refused over http://\n",
-                what);
-        return 2;
+    const hem_command *c = hem_registry_find(cmd, sub);
+    char what[64];
+
+    if (o->url == NULL || strncmp(o->url, "http://", 7) != 0) {
+        return 0;
     }
-    return 0;
+    /* Only `attest token` without a KID passes: a command that calls this
+     * but that the table does not mark https-only even with a KID is a
+     * table slip, refused all the same (fail closed). */
+    if (hem_registry_needs_https(c, 1) &&
+        !hem_registry_needs_https(c, with_kid)) {
+        return 0;
+    }
+    if (c != NULL) {
+        hem_command_name(c, what, sizeof what);
+    } else {
+        snprintf(what, sizeof what, "%s%s%s", cmd, sub != NULL ? " " : "",
+                 sub != NULL ? sub : "");
+    }
+    fprintf(stderr, "error: %s%s needs the device's https:// URL - key "
+                    "and crypto operations are refused over http://\n",
+            what, with_kid ? " KID" : "");
+    return 2;
 }
 
 static int cmd_status(const cli_opts *o)
@@ -473,7 +496,7 @@ static int cmd_keys_list(const cli_opts *o)
     hem_keys_opts ko;
     int ret;
 
-    ret = crypto_url_ok(o, "keys list");
+    ret = crypto_url_ok(o, "keys", "list", 0);
     if (ret != 0) {
         return ret;
     }
@@ -504,7 +527,7 @@ static int cmd_keys_rm(const cli_opts *o)
     hem_keys_rm_opts ko;
     int ret;
 
-    ret = crypto_url_ok(o, "keys rm");
+    ret = crypto_url_ok(o, "keys", "rm", 0);
     if (ret != 0) {
         return ret;
     }
@@ -545,7 +568,7 @@ static int cmd_keys_pub(const cli_opts *o, const char *kid)
         return 2;
     }
 
-    ret = crypto_url_ok(o, "keys pub");
+    ret = crypto_url_ok(o, "keys", "pub", 0);
     if (ret != 0) {
         return ret;
     }
@@ -585,7 +608,7 @@ static int cmd_sign(const cli_opts *o, const char *kid)
         return 2;
     }
 
-    ret = crypto_url_ok(o, "sign");
+    ret = crypto_url_ok(o, "sign", NULL, 0);
     if (ret != 0) {
         return ret;
     }
@@ -626,7 +649,7 @@ static int cmd_random(const cli_opts *o, const char *count_arg)
     hem_random_opts ro;
     int ret;
 
-    ret = crypto_url_ok(o, "random");
+    ret = crypto_url_ok(o, "random", NULL, 0);
     if (ret != 0) {
         return ret;
     }
@@ -660,7 +683,7 @@ static int cmd_keys_gen(const cli_opts *o, const char *type)
     hem_keys_gen_opts ko;
     int ret;
 
-    ret = crypto_url_ok(o, "keys gen");
+    ret = crypto_url_ok(o, "keys", "gen", 0);
     if (ret != 0) {
         return ret;
     }
@@ -693,7 +716,7 @@ static int cmd_keys_import(const cli_opts *o, const char *type)
     hem_keys_import_opts io;
     int ret;
 
-    ret = crypto_url_ok(o, "keys import");
+    ret = crypto_url_ok(o, "keys", "import", 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -721,7 +744,7 @@ static int cmd_keys_update(const cli_opts *o, const char *kid)
     hem_keys_update_opts uo;
     int ret;
 
-    ret = crypto_url_ok(o, "keys update");
+    ret = crypto_url_ok(o, "keys", "update", 0);
     if (ret != 0) {
         return ret;
     }
@@ -933,7 +956,7 @@ static int cmd_ext(const cli_opts *o, const char *subcmd)
     } else if (strcmp(subcmd, "list") == 0) {
         /* A key search: https:// only. Then the firmware check, unless the
          * credential is missing (hem_tool_login refuses that, nothing sent). */
-        ret = crypto_url_ok(o, "ext list");
+        ret = crypto_url_ok(o, "ext", "list", 0);
         if (ret == 0) {
             ret = hem_tool_firmware_gate(ctx, true, o->passphrase,
                                          o->mobile != 0, stderr);
@@ -1189,7 +1212,7 @@ static int cmd_hpke(const cli_opts *o, const char *subcmd, const char *kid)
         usage(stderr);
         return 2;
     }
-    ret = crypto_url_ok(o, "hpke");
+    ret = crypto_url_ok(o, "hpke", subcmd, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1257,7 +1280,7 @@ static int cmd_xwing(const cli_opts *o, const char *subcmd, const char *kid)
         usage(stderr);
         return 2;
     }
-    ret = crypto_url_ok(o, "xwing");
+    ret = crypto_url_ok(o, "xwing", subcmd, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1295,7 +1318,7 @@ static int cmd_kdf(const cli_opts *o, const char *kid)
     hem_kdf_opts ko;
     int ret;
 
-    ret = crypto_url_ok(o, "kdf");
+    ret = crypto_url_ok(o, "kdf", NULL, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1340,7 +1363,7 @@ static int cmd_otp(const cli_opts *o, const char *subcmd, const char *kid)
         usage(stderr);
         return 2;
     }
-    ret = crypto_url_ok(o, "otp");
+    ret = crypto_url_ok(o, "otp", subcmd, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1390,7 +1413,7 @@ static int cmd_verify(const cli_opts *o, const char *kid)
     hem_verify_opts vo;
     int ret;
 
-    ret = crypto_url_ok(o, "verify");
+    ret = crypto_url_ok(o, "verify", NULL, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1420,7 +1443,7 @@ static int cmd_ecdh(const cli_opts *o, const char *kid)
     hem_ecdh_opts eo;
     int ret;
 
-    ret = crypto_url_ok(o, "ecdh");
+    ret = crypto_url_ok(o, "ecdh", NULL, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1465,7 +1488,7 @@ static int cmd_mac(const cli_opts *o, const char *subcmd, const char *kid)
         usage(stderr);
         return 2;
     }
-    ret = crypto_url_ok(o, "mac");
+    ret = crypto_url_ok(o, "mac", subcmd, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1514,7 +1537,7 @@ static int cmd_cipher(const cli_opts *o, const char *subcmd, const char *kid)
         usage(stderr);
         return 2;
     }
-    ret = crypto_url_ok(o, "cipher");
+    ret = crypto_url_ok(o, "cipher", subcmd, 0);
     if (ret == 0) {
         ret = make_ctx_only(o, &ctx);
     }
@@ -1580,7 +1603,7 @@ static int cmd_attest(const cli_opts *o, const char *subcmd, const char *kid)
         return 2;
     }
     if (kid != NULL) {
-        ret = crypto_url_ok(o, "attest token KID");
+        ret = crypto_url_ok(o, "attest", "token", 1);
         if (ret != 0) {
             return ret;
         }
@@ -1729,6 +1752,7 @@ static int removed_flag_check(const char *a, FILE *err)
 int main(int argc, char **argv)
 {
     cli_opts o;
+    char *url_fixed = NULL;   /* the URL with its scheme lowered (REQ-TOOL-068) */
     const char *cmd = NULL;
     const char *subcmd = NULL;
     const char *arg = NULL;
@@ -2193,7 +2217,25 @@ int main(int argc, char **argv)
 
     /* REQ-TOOL-017: --url > EHEM_URL > the built-in default (with a
      * one-line stderr notice when the default is used). */
-    o.url = hem_tool_resolve_url(o.url, getenv("EHEM_URL"), stderr);
+    {
+        const char *env_url = getenv("EHEM_URL");
+        const char *source =
+            (o.url != NULL && o.url[0] != '\0') ? "--url"
+            : (env_url != NULL && env_url[0] != '\0') ? "EHEM_URL" : NULL;
+
+        o.url = hem_tool_resolve_url(o.url, env_url, stderr);
+        /* REQ-TOOL-068: https:// or http:// (any case; lowered here, so
+         * every later test of the scheme sees it in lower case), refused
+         * with exit 2 before the first context is made. */
+        ret = hem_tool_check_url(o.url, source, &url_fixed, stderr);
+        if (ret != 0) {
+            ehem_global_cleanup();
+            return ret;
+        }
+        if (url_fixed != NULL) {
+            o.url = url_fixed;
+        }
+    }
 
     /* REQ-TOOL-067: without EHEM_PASSPHRASE a command that needs the
      * passphrase asks for it on the terminal - after its local checks, before
@@ -2343,5 +2385,6 @@ int main(int argc, char **argv)
     }
 
     ehem_global_cleanup();
+    free(url_fixed);
     return ret;
 }

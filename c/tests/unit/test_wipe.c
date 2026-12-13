@@ -325,11 +325,16 @@ static void test_usage_rejections(void **state)
     base_opts(&o, in, err, err);
     o.passphrase = NULL;
     assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_USAGE);
-    base_opts(&o, in, err, err);
-    o.passphrase = "";
-    assert_int_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_USAGE);
 
     assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    /* verifies: REQ-TOOL-067 rev 2 - an empty passphrase is no refusal: it
+     * goes to the device (here a transport with no reply - a failure, not
+     * the usage exit). */
+    base_opts(&o, in, err, err);
+    o.passphrase = "";
+    assert_int_not_equal(hem_wipe_device_run(ctx, &o), HEM_WIPE_USAGE);
+    assert_true(fake_transport_request_count(fake) > 0);
     fclose(in);
     fclose(err);
     ehem_ctx_destroy(ctx);

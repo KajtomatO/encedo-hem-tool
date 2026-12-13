@@ -279,7 +279,7 @@ static void test_full_defaults(void **state)
     assert_non_null(strstr(text, "disk0 8388608 sectors (4 GiB, hem-tool's "
                                  "fallback: card size unknown or under "
                                  "2 GiB), policy none)"));
-    /* verifies: REQ-TOOL-021 rev 5 - the next step names tls-recover */
+    /* verifies: REQ-TOOL-021 rev 8 - the next step names tls-recover */
     assert_non_null(strstr(text, "tls-recover"));
     assert_null(strstr(text, "MASTER MNEMONIC"));            /* given words are never echoed */
     assert_null(strstr(posted_claims_text(fake, 5), "policy"));

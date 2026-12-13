@@ -103,9 +103,13 @@ static void close_terminal(FILE *in, FILE *out)
     }
 }
 
-/* One hidden question; 0 with a non-empty answer in buf, else 2. */
+/* implements: REQ-TOOL-067 rev 2 - one hidden question; 0 with the answer
+ * in buf, else 2. `allow_empty`:
+ * an empty answer is an answer (a login sends it - the device decides,
+ * DECISIONS item 16 answered 2026-12-13); without it (init-device: a NEW
+ * device passphrase) an empty answer is refused. */
 static int ask_once(hem_prompt *p, const char *question, char *buf,
-                    size_t cap, FILE *err)
+                    size_t cap, bool allow_empty, FILE *err)
 {
     int rc;
 
@@ -120,8 +124,9 @@ static int ask_once(hem_prompt *p, const char *question, char *buf,
                 HEM_PROMPT_PASSPHRASE_MAX);
         return 2;
     }
-    if (buf[0] == '\0') {
-        fprintf(err, "error: no passphrase - the answer was empty\n");
+    if (buf[0] == '\0' && !allow_empty) {
+        fprintf(err, "error: no passphrase - the answer was empty (the "
+                     "device's new passphrase cannot be empty)\n");
         return 2;
     }
     return 0;
@@ -156,9 +161,11 @@ int hem_tool_ask_passphrase(const char **passphrase, bool mobile, bool twice,
         g_atexit_set = (atexit(wipe_at_exit) == 0);
     }
     hem_prompt_init(&p, tin, tout, err);
-    ret = ask_once(&p, "passphrase: ", g_answer, sizeof g_answer, err);
+    ret = ask_once(&p, "passphrase: ", g_answer, sizeof g_answer, !twice,
+                   err);
     if (ret == 0 && twice) {
-        ret = ask_once(&p, "passphrase (again): ", again, sizeof again, err);
+        ret = ask_once(&p, "passphrase (again): ", again, sizeof again, false,
+                       err);
         if (ret == 0 && strcmp(again, g_answer) != 0) {
             fprintf(err, "error: the two passphrases differ\n");
             ret = 2;
@@ -190,7 +197,10 @@ ehem_rc hem_tool_login(ehem_ctx *ctx, const char *passphrase, bool mobile,
     }
     if (mobile) {
         rc = ehem_login_mobile(ctx);
-    } else if (passphrase != NULL && passphrase[0] != '\0') {
+    } else if (passphrase != NULL) {
+        /* An empty passphrase (the answer to the prompt, or a caller's "")
+         * is sent like any other: the device decides (its 401 is the usual
+         * login failure). Only no passphrase at all is refused here. */
         rc = ehem_login(ctx, passphrase);
     } else {
         fprintf(err, "error: needs a passphrase (EHEM_PASSPHRASE, or the "

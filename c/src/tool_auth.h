@@ -82,9 +82,13 @@ int hem_tool_check_firmware(ehem_ctx *ctx, FILE *err);
  * with the echo off, and point `*passphrase` at the answer. `twice`
  * (init-device: the answer becomes the device's user password) asks again
  * and compares. Asked at most once per run: a later call reuses the answer,
- * which is wiped when the process exits. Returns 0, or 2 (the usage exit,
- * one line on `err`, nothing sent) for no terminal, an empty answer, the end
- * of input or two different answers. `mobile_hint` adds ", or use --mobile"
+ * which is wiped when the process exits. An empty answer is an answer -
+ * the login sends it (DECISIONS item 16, answered 2026-12-13) - except with
+ * `twice`, where it would become the device's passphrase. Returns 0, or 2
+ * (the usage exit, one line on `err`, nothing sent) for no terminal, the end
+ * of input, an empty answer with `twice`, or two different answers (an
+ * EHEM_PASSPHRASE that is set but empty counts as unset: the prompt asks).
+ * `mobile_hint` adds ", or use --mobile"
  * to the no-terminal line (not for the passphrase-only commands).
  *
  * The prompt is OFF until enabled: hem-tool's main() enables it on the real
@@ -157,7 +161,9 @@ int hem_tool_state_refusal(FILE *err, const char *detail);
  * Enter the selected auth mode on `ctx` (lazy — no network happens here):
  * mobile → ehem_login_mobile(); else passphrase → ehem_login(); a NULL or
  * empty passphrase → the answer of hem_tool_ask_passphrase() (asked here if
- * it was not asked yet); neither → EHEM_ERR_ARG. Prints a diagnostic to
+ * it was not asked yet; an empty answer is sent too); no passphrase at all
+ * (NULL, the prompt off or not answered) -> EHEM_ERR_ARG. An empty
+ * passphrase with the prompt off is sent as it is. Prints a diagnostic to
  * `err` (NULL → stderr) on any failure. In mobile mode a non-NULL passphrase
  * is deliberately ignored.
  */

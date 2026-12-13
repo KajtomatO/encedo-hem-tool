@@ -1,9 +1,9 @@
 {
-  "$comment": "Exit codes of every hem-tool command (REQ-TOOL-003 … 066). Taken from the C implementation at hem-tool 2.0.0 on encedo-hem 2.0: the per-command enumerations in its headers and the registry's per-command help pages (the conformance_sync gate compares both). The `common` codes apply to every command; a command lists only its own additional codes. Scripts rely on these numbers.",
+  "$comment": "Exit codes of every hem-tool command (REQ-TOOL-003 … 066; common 2 also REQ-TOOL-067 / 068). Taken from the C implementation at hem-tool 2.0.0 on encedo-hem 2.0: the per-command enumerations in its headers and the registry's per-command help pages (the conformance_sync gate compares both). The `common` codes apply to every command; a command lists only its own additional codes. Scripts rely on these numbers.",
   "common": {
     "0": "success",
     "1": "failure — the message says which (device, cloud or login error), including a request the device rejected (HTTP 400)",
-    "2": "usage error — bad arguments, an option removed in 2.0.0 (--passphrase, --master-words, --master-secret-hex: the message names the replacement), no passphrase (EHEM_PASSPHRASE unset and no terminal to ask on, an empty answer, two different answers for init-device) or environment; refused before anything was sent",
+    "2": "usage error — bad arguments, an option removed in 2.0.0 (--passphrase, --master-words, --master-secret-hex: the message names the replacement), a device URL without https:// or http:// (REQ-TOOL-068), no passphrase (EHEM_PASSPHRASE unset and no terminal to ask on, the input ended at the prompt; for init-device's new passphrase also an empty answer or two different answers - a login sends an empty answer) or environment; refused before anything was sent",
     "12": "the SDK could not be initialised: its crypto library is missing or not the one it was built against (REQ-TOOL-024); printed before any command runs",
     "13": "--mobile: the push was not answered in time",
     "14": "--mobile: the push was rejected on the phone",

@@ -5,6 +5,8 @@
  * help/auth documentation can never drift from the command set.
  *
  * implements: REQ-TOOL-017 (default device URL resolution + notice),
+ *             REQ-TOOL-068 rev 2 (the device URL's scheme; the commands that
+ *             refuse http://, as registry data),
  *             REQ-TOOL-019 (auth-requirement grouping as registry DATA),
  *             REQ-TOOL-020 (per-command help rendered from the registry: the
  *             options and the command's own exit codes; the top page folds a
@@ -120,8 +122,9 @@ const char *hem_auth_class_str(hem_auth_class c);
  * line per command, or per subcommand family within a group (`keys
  * list|pub|gen|rm|update - ...`; a family member alone in its group keeps
  * its full name), NO command-specific options (those live in per-command
- * help), closing with the common exit codes and the `hem-tool help
- * <command>` pointer. At most 45 lines.
+ * help), closing with the common exit codes (one row each) and the
+ * `hem-tool help <command>` pointer. Every line fits 80 columns (REQ-TOOL-020
+ * rev 7: no line cap).
  */
 void hem_help_top(FILE *f, const char *version);
 
@@ -154,5 +157,31 @@ int hem_help_command(FILE *f, const char *cmd, const char *subcmd);
  */
 const char *hem_tool_resolve_url(const char *flag_url, const char *env_url,
                                  FILE *err);
+
+/*
+ * REQ-TOOL-068: true when command `c` refuses an http:// device URL - the
+ * key and crypto commands (the device serves /api/keymgmt/ and /api/crypto/
+ * only over TLS), `attest token` only when given a KID (`with_kid`). The
+ * one table behind both the refusal (main.c) and the list of the commands
+ * that take http:// (hem_tool_check_url's message). `c` NULL -> true.
+ */
+int hem_registry_needs_https(const hem_command *c, int with_kid);
+
+/*
+ * REQ-TOOL-068: the device URL names its scheme. `url` starting with
+ * http:// or https:// (the scheme in any case) and naming a host -> 0;
+ * then *fixed is NULL, or - for a scheme not written in lower case - a
+ * malloc'd copy with the scheme lowered (the caller frees it). Anything
+ * else (no scheme: `prod.ence.do`; a misspelt one: `http:/prod.ence.do`;
+ * another one: `ftp://...`; no host; blanks around the URL) -> 2, nothing
+ * sent: one `error:` line on `err` (NULL -> stderr) naming `source`
+ * ("--url" or "EHEM_URL"; NULL = the built-in default) and the reason,
+ * the fix (`give https://prod.ence.do`, the host kept; `give
+ * https://<host>` when there is none), then - unless only the blanks were
+ * wrong - where http:// is allowed and for what, listed from
+ * hem_registry_needs_https. Out of memory -> 1.
+ */
+int hem_tool_check_url(const char *url, const char *source, char **fixed,
+                       FILE *err);
 
 #endif /* HEM_REGISTRY_H */

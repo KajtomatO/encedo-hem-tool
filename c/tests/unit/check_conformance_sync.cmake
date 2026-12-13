@@ -9,16 +9,19 @@
 #                     command's enumeration in its header; each command's help
 #                     page (`hem-tool help <command>`, the registry rows) lists
 #                     exactly its codes, and every registry command has an
-#                     entry; the common codes 12/13/14/15/16 appear where the
-#                     tool defines and documents them (15 / 16: the one
-#                     constant each in tool_auth.h, the top help page);
+#                     entry; the common codes appear where the tool
+#                     defines and documents them (12 .. 16: the constants in
+#                     startup.h / tool_auth.h; every common code: one row of
+#                     the top help page's exit-codes block, 13 / 14 naming
+#                     --mobile);
 #   byte-values.json  every vector is a row of tests/unit/test_bytes_arg.c, which
 #                     runs it through the BYTES parser (REQ-TOOL-040).
 # Negative test: change one value in any JSON file; the gate must fail.
 #
 # implements: REQ-TOOL-030
 # verifies: REQ-TOOL-030, REQ-TOOL-020 (rev 5: the per-command exit-code rows
-#           equal the JSON), REQ-TOOL-031 / REQ-TOOL-032 (15 and 16 are the
+#           equal the JSON; rev 7: the top page's common rows equal the
+#           JSON's `common`), REQ-TOOL-031 / REQ-TOOL-032 (15 and 16 are the
 #           tool's constants and are documented), REQ-TOOL-040 (the decoding
 #           table is the conformance one)
 #
@@ -125,9 +128,6 @@ file(READ "${HEM_C_DIR}/src/tool_auth.h" _tool_auth)
 if(NOT _startup MATCHES "HEM_TOOL_EXIT_INIT[ \t]+12")
   list(APPEND _bad "exit-codes.json/common: 12 is not HEM_TOOL_EXIT_INIT in startup.h")
 endif()
-if(NOT _registry MATCHES "exit 13 = no answer, 14 = rejected")
-  list(APPEND _bad "exit-codes.json/common: the --mobile codes 13/14 are not documented in registry.c")
-endif()
 if(NOT _tool_auth MATCHES "HEM_TOOL_EXIT_CONFIRM_TIMEOUT[ \t]*=[ \t]*13" OR
    NOT _tool_auth MATCHES "HEM_TOOL_EXIT_REJECTED[ \t]*=[ \t]*14")
   list(APPEND _bad "exit-codes.json/common: 13/14 are not the mobile codes of tool_auth.h")
@@ -139,8 +139,9 @@ if(NOT _tool_auth MATCHES "#define[ \t]+HEM_TOOL_EXIT_STATE[ \t]+16")
   list(APPEND _bad "exit-codes.json/common: 16 is not HEM_TOOL_EXIT_STATE in tool_auth.h")
 endif()
 
-# hem-tool's own help: the top page names every common code above 2 on its
-# exit-codes line; each command page lists exactly the command's own codes.
+# hem-tool's own help: the top page's exit-codes block has one row per common
+# code (REQ-TOOL-020 rev 7), 13 and 14 naming --mobile; each command page
+# lists exactly the command's own codes.
 function(hem_help out_var)
   execute_process(COMMAND ${CMAKE_COMMAND} -E env --unset=EHEM_URL
                     --unset=EHEM_PASSPHRASE ${HEM_TOOL} help ${ARGN}
@@ -152,16 +153,32 @@ function(hem_help out_var)
   set(${out_var} "${_out}" PARENT_SCOPE)
 endfunction()
 hem_help(_top)
-string(REGEX MATCH "\nexit codes: [^\n]*" _top_line "${_top}")
-string(STRIP "${_top_line}" _top_line)
+string(REGEX MATCH "\nexit codes \\(every command[^\n]*\n(  [0-9]+ [^\n]*\n)*" _top_block "${_top}")
+if(_top_block STREQUAL "")
+  list(APPEND _bad "exit-codes.json/common: the top help page has no exit-codes block")
+endif()
+string(REGEX MATCHALL "\n  [0-9]+ " _top_rows "${_top_block}")
+set(_top_have "")
+foreach(_r IN LISTS _top_rows)
+  string(STRIP "${_r}" _r)
+  list(APPEND _top_have "${_r}")
+endforeach()
+set(_top_want "")
 string(JSON _ncommon LENGTH "${_ec}" common)
 math(EXPR _lastcm "${_ncommon} - 1")
 foreach(_j RANGE ${_lastcm})
   string(JSON _code MEMBER "${_ec}" common ${_j})
-  if(_code MATCHES "^[0-9]+$" AND _code GREATER 2 AND
-     NOT _top_line MATCHES "[ /]${_code}[ /,]|[ /]${_code}$")
-    # (the line is "exit codes: 12 crypto library, 13/14 mobile, ...")
-    list(APPEND _bad "exit-codes.json/common: ${_code} is not on the top help page's exit-codes line ('${_top_line}')")
+  if(_code MATCHES "^[0-9]+$")
+    list(APPEND _top_want "${_code}")
+  endif()
+endforeach()
+list(SORT _top_want COMPARE NATURAL)          # string(JSON MEMBER) sorts as text
+if(NOT "${_top_have}" STREQUAL "${_top_want}")
+  list(APPEND _bad "exit-codes.json/common: the top help page's exit-code rows are [${_top_have}], the JSON [${_top_want}]")
+endif()
+foreach(_code 13 14)
+  if(NOT _top_block MATCHES "\n  ${_code} +--mobile: ")
+    list(APPEND _bad "exit-codes.json/common: the top help page's row ${_code} does not name --mobile")
   endif()
 endforeach()
 

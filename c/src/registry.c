@@ -2,7 +2,8 @@
  * registry.c — the hem-tool command registry + help rendering + URL
  * resolution (see registry.h).
  *
- * implements: REQ-TOOL-017, REQ-TOOL-019, REQ-TOOL-020 (rev 5: the folded
+ * implements: REQ-TOOL-017, REQ-TOOL-068 rev 2 (the URL scheme check and
+ *             the one table of the commands that refuse http://), REQ-TOOL-019, REQ-TOOL-020 (rev 5: the folded
  *             top page, per-command exit codes), REQ-TOOL-027 (the keys gen
  *             type list and the keys types entry), REQ-TOOL-028 (the
  *             init-wizard entry), REQ-TOOL-039 (the accepted options),
@@ -14,9 +15,10 @@
  *             REBOOTS warning and the --yes limit, the exit rows),
  *             REQ-TOOL-055 .. 058 (the verify / ecdh / mac entries: options,
  *             the raw-secret rule, the bare-secret HMAC key, the exit-3
- *             rows), REQ-TOOL-020 rev 6 (the top page's compaction rules:
- *             sign|verify on one line, --cacert | --insecure and --mobile
- *             [--timeout] folded, one closing line),
+ *             rows), REQ-TOOL-020 rev 7 (the top page without a line cap:
+ *             every shared option and every top-level command on its own
+ *             line, the common exit codes one row each, every line within
+ *             80 columns),
  *             REQ-TOOL-059 .. 066 (the cipher / attest / keys import entries:
  *             options, the derivation formulas, the envelope, CBC not
  *             authenticated, UNVERIFIED, the exit-3 rows)
@@ -24,6 +26,7 @@
 #include "registry.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "attest_cmd.h" /* the verifier checklists (REQ-TOOL-064 / 065) */
@@ -569,7 +572,7 @@ static const hem_command COMMANDS[] = {
     { NULL, "init-device",
       "init-device --user U --email E --hostname H [--master-file F | "
       "--master-generate] [--policy LIST] [cfg flags] [--reboot]",
-      "personalise an UNINITIALISED device (attended; use its http:// URL)",
+      "personalise an UNINITIALISED device (attended; http:// URL)",
       "Initialises a wiped device the way Encedo Manager does: check-in (sets\n"
       "the RTC), then POST /api/auth/init with the user key derived from the\n"
       "passphrase (EHEM_PASSPHRASE, or asked twice, hidden; it becomes the\n"
@@ -592,7 +595,7 @@ static const hem_command COMMANDS[] = {
       HEM_AUTH_NONE, N(OPT_INIT), HEM_SECTION_MAIN, NULL, N(EX_INIT) },
 
     { NULL, "init-wizard", "init-wizard",
-      "initialise a device step by step - every setting asked and explained",
+      "initialise a device step by step, every setting explained",
       "Walks you through initialising an UNINITIALISED device (use its\n"
       "http:// URL): one explained prompt per setting with Encedo Manager's\n"
       "default, the passphrase hidden and typed twice, the master secret as\n"
@@ -716,7 +719,7 @@ static const hem_command COMMANDS[] = {
     { NULL, "ecdh", "ecdh KID (--peer-kid KID2 | --peer-pub FILE) [--hash H | "
       "--hkdf ALG [--salt BYTES] [--info BYTES] [--len N]] [--out FILE | --hex "
       "| --raw]",
-      "ECDH with a device key: raw shared secret, its hash, or HKDF output",
+      "ECDH with a device key: raw secret, its hash, or HKDF output",
       "Has the device run ECDH between its private key KID (P-256 / -384 /\n"
       "-521, secp256k1, X25519, X448 with ECDH; Ed25519 with ECDH) and one\n"
       "peer, and prints one of:\n"
@@ -1130,65 +1133,54 @@ static const hem_command COMMANDS[] = {
 #define COMMAND_COUNT (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
 
 /* The subcommand families (REQ-TOOL-020 rev 5): the folded top-page line and
- * the `help <family>` page. */
+ * the `help <family>` page (rev 8: the keys / cipher summaries reworded to
+ * fit 80 columns). */
 static const hem_family FAMILIES[] = {
-    { "keys", "device keys; protected keys guarded" },
+    { "keys", "device keys" },
     { "logs", "audit-log files and the log-signing key" },
     { "ext",  "paired authenticators; push-confirm login demo" },
     { "hpke", "HPKE (RFC 9180): seal to a key, open in the HEM" },
-    { "xwing", "X-Wing KEM on an MLKEM768 + X25519 key pair" },
+    { "xwing", "X-Wing KEM on an MLKEM768 + X25519 pair" },
     { "otp",  "HOTP/TOTP with a device SHA1 seed" },
     { "mac",  "HMAC with a device key (stored, or ECDH-derived)" },
-    { "cipher", "AES-CBC/GCM, ChaCha20-Poly1305, AES key wrap" },
-    { "attest", "device attestation material and tokens (UNVERIFIED)" },
-    { "defrag", "key-storage reclaim report / run (start REBOOTS)" },
+    { "cipher", "AES-CBC/GCM, ChaCha20-Poly1305" },
+    { "attest", "attestation material and tokens (UNVERIFIED)" },
+    { "defrag", "key-storage reclaim report/run (start REBOOTS)" },
 };
 #define FAMILY_COUNT (sizeof(FAMILIES) / sizeof(FAMILIES[0]))
 
-/* Shared connection/auth options — rendered in top-level help and pointed
- * at from per-command help; accepted by every command (REQ-TOOL-039). --url
- * documents the REQ-TOOL-017 default. */
+/* Shared connection/auth options - rendered on the top page (each on its
+ * own line, REQ-TOOL-020 rev 7) and pointed at from per-command help;
+ * accepted by every command (REQ-TOOL-039). --url documents the REQ-TOOL-017
+ * default. */
 static const hem_cmd_option SHARED_OPTIONS[] = {
     { "--url URL",        "device base URL (or EHEM_URL; default "
                           HEM_TOOL_DEFAULT_URL ")" },
     { "--cacert FILE",    "verify TLS against this CA/pinned certificate" },
     { "--insecure",       "skip TLS verification (lab use only)" },
-    { "--mobile",         "one push per command on the paired phone instead "
-                          "of a passphrase (exit 13 = no answer, 14 = rejected)" },
-    { "--timeout SEC",    "mobile confirmation wait (default 60)" },
+    { "--mobile",         "one push per command on the paired phone, no "
+                          "passphrase" },
+    { "--timeout SEC",    "with --mobile: wait SEC for the answer (default "
+                          "60)" },
 };
 #define SHARED_OPTION_COUNT (sizeof(SHARED_OPTIONS) / sizeof(SHARED_OPTIONS[0]))
 
-/* implements: REQ-TOOL-020 rev 6, compaction rules (2) and (3) - the shared
- * options as the TOP PAGE shows them: two mutually exclusive options on one
- * line, an option that acts only with another in that one's line. Every
- * SHARED_OPTIONS flag appears here (test_registry checks it); the
- * acceptance (REQ-TOOL-039) stays with SHARED_OPTIONS. */
-static const hem_cmd_option TOP_OPTIONS[] = {
-    { "--url URL",        "device base URL (or EHEM_URL; default "
-                          HEM_TOOL_DEFAULT_URL ")" },
-    { "--cacert FILE | --insecure", "verify TLS with this CA/pinned "
-                          "certificate | skip it (lab use only)" },
-    { "--mobile [--timeout SEC]", "push to the paired phone, wait SEC "
-                          "(default 60; exit 13 = no answer, 14 = rejected)" },
+/* implements: REQ-TOOL-020 rev 7 - the common exit codes
+ * (conformance/exit-codes.json `common`, every code), one row each at the
+ * end of the top page. */
+static const hem_exit_row COMMON_EXITS[] = {
+    { 0,  "success" },
+    { 1,  "failure - the message says which (device, cloud or login error)" },
+    { 2,  "usage error - refused before anything was sent" },
+    { 12, "the SDK's crypto library is missing or not the one it was built "
+          "for" },
+    { 13, "--mobile: the push was not answered in time" },
+    { 14, "--mobile: the push was rejected on the phone" },
+    { 15, "device firmware not supported (below 1.3.0: use hem-tool 1.3.0)" },
+    { 16, "the device's state forbids it (busy, not initialised, ...) - see "
+          "status" },
 };
-#define TOP_OPTION_COUNT (sizeof(TOP_OPTIONS) / sizeof(TOP_OPTIONS[0]))
-
-/* implements: REQ-TOOL-020 rev 6, compaction rule (1) - two top-level
- * commands of one auth group that are each other's inverse share one
- * top-page line (both keep their own pages). */
-typedef struct {
-    const char *first;     /* listed where this command is */
-    const char *second;    /* folded into the first's line */
-    const char *summary;
-} shared_line;
-
-static const shared_line SHARED_LINES[] = {
-    { .first = "sign", .second = "verify",
-      .summary = "sign a message / check a signature with a device key "
-                 "(ECDSA, EdDSA, ML-DSA)" },
-};
-#define SHARED_LINE_COUNT (sizeof(SHARED_LINES) / sizeof(SHARED_LINES[0]))
+#define COMMON_EXIT_COUNT (sizeof(COMMON_EXITS) / sizeof(COMMON_EXITS[0]))
 
 /* The common exit codes (conformance/exit-codes.json `common`), the closing
  * lines of every per-command page's exit codes. */
@@ -1372,32 +1364,8 @@ static void print_options(FILE *f, const hem_cmd_option *opts, size_t n)
 {
     size_t i;
     for (i = 0; i < n; i++) {
-        /* A folded top-page flag ("--cacert FILE | --insecure") is wider
-         * than the column: its own, wider one. */
-        fprintf(f, "  %-*s %s\n", strlen(opts[i].flag) > 18 ? 27 : 18,
-                opts[i].flag, opts[i].help);
+        fprintf(f, "  %-18s %s\n", opts[i].flag, opts[i].help);
     }
-}
-
-/* The shared line a top-level command is part of (REQ-TOOL-020 rev 6 rule
- * 1); `*second` set when it is the folded one. NULL = its own line. */
-static const shared_line *find_shared_line(const hem_command *c, int *second)
-{
-    size_t i;
-    *second = 0;
-    if (c->family != NULL) {
-        return NULL;
-    }
-    for (i = 0; i < SHARED_LINE_COUNT; i++) {
-        if (strcmp(SHARED_LINES[i].first, c->name) == 0) {
-            return &SHARED_LINES[i];
-        }
-        if (strcmp(SHARED_LINES[i].second, c->name) == 0) {
-            *second = 1;
-            return &SHARED_LINES[i];
-        }
-    }
-    return NULL;
 }
 
 /* The members of `family` in one listing block (section `sec`, class `cls`,
@@ -1457,23 +1425,6 @@ static void print_group(FILE *f, int cls, hem_cmd_section sec, const char *heade
             fprintf(f, " - %s\n", fam != NULL ? fam->summary : "");
             continue;
         }
-        {
-            int second = 0;
-            const shared_line *sl = find_shared_line(c, &second);
-            if (sl != NULL) {
-                const hem_command *o = hem_registry_find(
-                    second ? sl->first : sl->second, NULL);
-                if (o != NULL && (int)o->auth == (int)c->auth &&
-                    o->section == c->section) {
-                    if (!second) {
-                        snprintf(full, sizeof full, "%s|%s", sl->first,
-                                 sl->second);
-                        fprintf(f, "  %-16s %s\n", full, sl->summary);
-                    }
-                    continue;        /* the second is in the first's line */
-                }
-            }
-        }
         fprintf(f, "  %-16s %s\n", hem_command_name(c, full, sizeof full),
                 c->summary);
     }
@@ -1481,19 +1432,21 @@ static void print_group(FILE *f, int cls, hem_cmd_section sec, const char *heade
 
 void hem_help_top(FILE *f, const char *version)
 {
-    /* REQ-TOOL-025: --version folded into the usage lines (the page has no
-     * line to spare, REQ-TOOL-020). */
+    size_t i;
+
+    /* REQ-TOOL-025: --version folded into the usage lines. */
     fprintf(f, "hem-tool %s - Encedo HEM device CLI\n"
                "usage: hem-tool [options] <command> [command options]\n"
                "       hem-tool help <command>   (or: <command> --help)"
                "   |   hem-tool --version\n\n",
             version != NULL ? version : "");
-    /* REQ-TOOL-020 rev 6: --passphrase was removed in 2.0.0; the header
-     * names the passphrase sources (REQ-TOOL-067). */
-    fprintf(f, "connection/auth options (every command; passphrase: "
-               "EHEM_PASSPHRASE or a hidden prompt):\n");
-    print_options(f, TOP_OPTIONS, TOP_OPTION_COUNT);
-    fputc('\n', f);
+    /* REQ-TOOL-020 rev 7: every shared option on its own line;
+     * --passphrase was removed in 2.0.0 (rev 6) - the passphrase sources
+     * (REQ-TOOL-067) follow the options. */
+    fprintf(f, "connection/auth options (every command):\n");
+    print_options(f, SHARED_OPTIONS, SHARED_OPTION_COUNT);
+    fprintf(f, "  (passphrase: EHEM_PASSPHRASE, else a hidden prompt on the "
+               "terminal)\n\n");
     print_group(f, HEM_AUTH_NONE, HEM_SECTION_MAIN,
                 "commands needing NO credentials:");
     fputc('\n', f);
@@ -1508,11 +1461,13 @@ void hem_help_top(FILE *f, const char *version)
      * write the device config). */
     print_group(f, -1, HEM_SECTION_MANUAL_RECOVERY,
                 "manual recovery (building blocks of `recovery`; passphrase):");
-    /* REQ-TOOL-020 rev 6 rule 4 / REQ-TOOL-024 / 031 / 032: the codes every
-     * command shares above 2 and the pointer at the per-command pages, on
-     * one line. */
-    fprintf(f, "\nexit codes: 12 crypto library, 13/14 mobile, 15 firmware "
-               "< 1.3.0, 16 device state; more: help <command>\n");
+    /* REQ-TOOL-020 rev 7 / REQ-TOOL-024 / 031 / 032: every common code,
+     * one row each, and the pointer at the per-command pages. */
+    fprintf(f, "\nexit codes (every command; its own codes: hem-tool help "
+               "<command>):\n");
+    for (i = 0; i < COMMON_EXIT_COUNT; i++) {
+        fprintf(f, "  %-3d %s\n", COMMON_EXITS[i].code, COMMON_EXITS[i].text);
+    }
 }
 
 static void print_command_help(FILE *f, const hem_command *c)
@@ -1596,4 +1551,356 @@ const char *hem_tool_resolve_url(const char *flag_url, const char *env_url,
             "notice: no --url/EHEM_URL - using the default device URL "
             HEM_TOOL_DEFAULT_URL "\n");
     return HEM_TOOL_DEFAULT_URL;
+}
+
+/* --- REQ-TOOL-068: the device URL's scheme; http:// vs https:// ----------- */
+
+/* Which commands take an http:// URL. The device serves /api/keymgmt/ and
+ * /api/crypto/ only over TLS (the SDK refuses such a request on an http://
+ * context), so the key and crypto commands refuse an http:// URL before any
+ * request; every other command takes it - the way to reach a device without
+ * its TLS certificate (uninitialised, wiped, or HTTPS lost). The first rule
+ * that matches a command wins; a NULL name covers the whole family. */
+typedef enum {
+    URL_HTTPS = 0,      /* https:// only */
+    URL_HTTPS_KID,      /* https:// only when given a KID (attest token) */
+    URL_NONE            /* local: no device, no URL (keys types) */
+} url_rule_kind;
+
+typedef struct {
+    const char   *family;   /* NULL = a top-level command */
+    const char   *name;     /* NULL = every member of `family` */
+    url_rule_kind kind;
+} url_rule;
+
+static const url_rule URL_RULES[] = {
+    { "keys",   "types",  URL_NONE },
+    { "keys",   NULL,     URL_HTTPS },
+    { NULL,     "sign",   URL_HTTPS },
+    { NULL,     "verify", URL_HTTPS },
+    { NULL,     "random", URL_HTTPS },
+    { NULL,     "ecdh",   URL_HTTPS },
+    { NULL,     "kdf",    URL_HTTPS },
+    { "mac",    NULL,     URL_HTTPS },
+    { "cipher", NULL,     URL_HTTPS },
+    { "hpke",   NULL,     URL_HTTPS },
+    { "xwing",  NULL,     URL_HTTPS },
+    { "otp",    NULL,     URL_HTTPS },
+    { "ext",    "list",   URL_HTTPS },   /* a key search */
+    { "attest", "token",  URL_HTTPS_KID },
+};
+#define URL_RULE_COUNT (sizeof(URL_RULES) / sizeof(URL_RULES[0]))
+
+/* The rule of `c`; NULL = http:// and https:// both. */
+static const url_rule *url_rule_of(const hem_command *c)
+{
+    size_t i;
+    for (i = 0; i < URL_RULE_COUNT; i++) {
+        const url_rule *r = &URL_RULES[i];
+        if (r->family == NULL) {
+            if (c->family == NULL && strcmp(c->name, r->name) == 0) {
+                return r;
+            }
+        } else if (c->family != NULL && strcmp(c->family, r->family) == 0 &&
+                   (r->name == NULL || strcmp(c->name, r->name) == 0)) {
+            return r;
+        }
+    }
+    return NULL;
+}
+
+int hem_registry_needs_https(const hem_command *c, int with_kid)
+{
+    const url_rule *r;
+    if (c == NULL) {
+        return 1;                  /* fail closed */
+    }
+    r = url_rule_of(c);
+    if (r == NULL || r->kind == URL_NONE) {
+        return 0;
+    }
+    return r->kind == URL_HTTPS || with_kid;
+}
+
+/* A command's side of the URL rule: 1 = https:// only (with a KID counts:
+ * listed as "attest token KID"), 0 = takes http://, -1 = no URL at all. */
+static int url_side(const hem_command *c)
+{
+    const url_rule *r = url_rule_of(c);
+    if (r == NULL) {
+        return 0;
+    }
+    if (r->kind == URL_NONE) {
+        return -1;
+    }
+    return 1;
+}
+
+/* Every member of `family` that has a URL is on `side`: the family is named
+ * once in the list. A KID-only rule keeps its members apart (attest). */
+static int family_all_on(const char *family, int side)
+{
+    size_t i;
+    for (i = 0; i < COMMAND_COUNT; i++) {
+        const hem_command *c = &COMMANDS[i];
+        const url_rule *r;
+        if (c->family == NULL || strcmp(c->family, family) != 0) {
+            continue;
+        }
+        r = url_rule_of(c);
+        if (r != NULL && r->kind == URL_HTTPS_KID) {
+            return 0;
+        }
+        if (url_side(c) >= 0 && url_side(c) != side) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* One item of the wrapped list: ", " between items, a new line indented by
+ * four when the next would pass column 78. */
+static void list_item(FILE *f, const char *item, size_t *col, int *first)
+{
+    size_t n = strlen(item);
+    if (*first) {
+        fputs("    ", f);
+        *col = 4;
+    } else {
+        fputc(',', f);
+        (*col)++;
+        if (*col + 1 + n > 78) {
+            fputs("\n   ", f);
+            *col = 3;
+        }
+        fputc(' ', f);
+        (*col)++;
+    }
+    fputs(item, f);
+    *col += n;
+    *first = 0;
+}
+
+/* The commands on `side` (0: take http://, 1: need https://), in registry
+ * order, a family whose every member is on that side named once; `attest
+ * token` on both sides (without / with a KID). */
+static void print_url_side(FILE *f, int side)
+{
+    size_t i, j, col = 0;
+    int first = 1;
+
+    for (i = 0; i < COMMAND_COUNT; i++) {
+        const hem_command *c = &COMMANDS[i];
+        const url_rule *r = url_rule_of(c);
+        int kid_rule = (r != NULL && r->kind == URL_HTTPS_KID);
+        char item[64];
+        if (url_side(c) < 0 || (!kid_rule && url_side(c) != side)) {
+            continue;
+        }
+        if (c->family != NULL && family_all_on(c->family, side)) {
+            int seen = 0;
+            for (j = 0; j < i; j++) {
+                if (COMMANDS[j].family != NULL &&
+                    strcmp(COMMANDS[j].family, c->family) == 0) {
+                    seen = 1;
+                }
+            }
+            if (!seen) {
+                list_item(f, c->family, &col, &first);
+            }
+            continue;
+        }
+        hem_command_name(c, item, sizeof item);
+        if (kid_rule) {
+            size_t n = strlen(item);
+            snprintf(item + n, sizeof item - n, "%s",
+                     side ? " KID" : " (without KID)");
+        }
+        list_item(f, item, &col, &first);
+    }
+    fputc('\n', f);
+}
+
+/* Where http:// is allowed and what for, then the commands that refuse it -
+ * both from URL_RULES, the table main.c's refusal reads. */
+static void print_http_commands(FILE *f)
+{
+    fprintf(f, "  http:// is for a device without its TLS certificate "
+               "(uninitialised, wiped,\n"
+               "  or HTTPS lost) - these commands take it:\n");
+    print_url_side(f, 0);
+    fprintf(f, "  the key and crypto commands need https://:\n");
+    print_url_side(f, 1);
+}
+
+/* Case-insensitive prefix test (the scheme only: ASCII). */
+static int has_prefix_nocase(const char *s, const char *prefix)
+{
+    for (; *prefix != '\0'; s++, prefix++) {
+        char a = *s;
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a - 'A' + 'a');
+        }
+        if (a != *prefix) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Blank for the URL check: space, tab, CR, LF (a stray one around a URL
+ * pasted into hem.env or quoted on the command line). */
+static int url_blank(char ch)
+{
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+/* `url` in single quotes, a tab, CR or LF in it shown as \t, \r, \n (a
+ * stray line end from hem.env stays on the error line). */
+static void put_quoted_url(FILE *f, const char *url)
+{
+    fputc('\'', f);
+    for (; *url != '\0'; url++) {
+        if (*url == '\t') {
+            fputs("\\t", f);
+        } else if (*url == '\r') {
+            fputs("\\r", f);
+        } else if (*url == '\n') {
+            fputs("\\n", f);
+        } else {
+            fputc(*url, f);
+        }
+    }
+    fputc('\'', f);
+}
+
+/* Length of an http(s) scheme, written right or not, at the start of `s`
+ * (`n` bytes): "http" or "https" in any case followed by one or more ':' /
+ * '/' (`http://`, `http:/`, `https:`, `https//`, `https:///`); 0 when
+ * there is none (`httpbin.org` keeps its name). */
+static size_t lookalike_scheme(const char *s, size_t n)
+{
+    size_t k = 0;
+    if (n >= 5 && has_prefix_nocase(s, "https") &&
+        (s[5] == ':' || s[5] == '/')) {
+        k = 5;
+    } else if (n >= 4 && has_prefix_nocase(s, "http") &&
+               (s[4] == ':' || s[4] == '/')) {
+        k = 4;
+    } else {
+        return 0;
+    }
+    while (k < n && (s[k] == ':' || s[k] == '/')) {
+        k++;
+    }
+    return k;
+}
+
+int hem_tool_check_url(const char *url, const char *source, char **fixed,
+                       FILE *err_in)
+{
+    FILE *err = (err_in != NULL) ? err_in : stderr;
+    const char *what = (source != NULL) ? source : "the device URL";
+    const char *t, *host = NULL, *reason;
+    const char *sep = NULL;
+    size_t n, scheme = 0, k, hn = 0;
+    int blanks;
+
+    if (fixed != NULL) {
+        *fixed = NULL;
+    }
+    if (url == NULL) {
+        url = "";
+    }
+    /* The URL without blanks around it (t, n): what the scheme is read
+     * from and what `give` keeps; the blanks themselves are refused. */
+    t = url;
+    n = strlen(url);
+    while (n > 0 && url_blank(t[0])) {
+        t++;
+        n--;
+    }
+    while (n > 0 && url_blank(t[n - 1])) {
+        n--;
+    }
+    blanks = (n != strlen(url));
+
+    if (n >= 8 && has_prefix_nocase(t, "https://")) {
+        scheme = 8;
+    } else if (n >= 7 && has_prefix_nocase(t, "http://")) {
+        scheme = 7;
+    }
+    /* A host after the scheme: not empty, not a third '/'. */
+    if (scheme != 0 && (n == scheme || t[scheme] == '/')) {
+        scheme = 0;
+    }
+    if (scheme != 0 && !blanks) {
+        if (strncmp(url, scheme == 8 ? "https://" : "http://", scheme) != 0 &&
+            fixed != NULL) {
+            char *copy = malloc(n + 1);
+            if (copy == NULL) {
+                fprintf(err, "error: out of memory\n");
+                return 1;
+            }
+            memcpy(copy, url, n + 1);
+            for (k = 0; k < scheme; k++) {
+                if (copy[k] >= 'A' && copy[k] <= 'Z') {
+                    copy[k] = (char)(copy[k] - 'A' + 'a');
+                }
+            }
+            *fixed = copy;
+        }
+        return 0;
+    }
+
+    /* Refused: the reason, and the host the `give` line keeps. */
+    if (scheme != 0) {
+        /* a correct URL inside blanks */
+        host = t + scheme;
+        hn = n - scheme;
+        reason = "has blanks around it";
+    } else if ((k = lookalike_scheme(t, n)) != 0) {
+        size_t w = (k >= 5 && (t[4] == 's' || t[4] == 'S')) ? 5 : 4;
+        host = t + k;
+        hn = n - k;
+        if (hn == 0 && k == w + 3 && memcmp(t + w, "://", 3) == 0) {
+            reason = "names no host";
+        } else {
+            reason = "has a misspelt scheme - https:// or http:// is required";
+        }
+    } else {
+        for (k = 0; k + 3 <= n; k++) {
+            if (memcmp(t + k, "://", 3) == 0) {
+                sep = t + k;
+                break;
+            }
+        }
+        if (sep != NULL && sep != t) {
+            host = sep + 3;
+            hn = n - (size_t)(sep - t) - 3;
+            reason = "- only https:// or http:// is allowed";
+        } else {
+            host = (sep != NULL) ? sep + 3 : t;
+            hn = (sep != NULL) ? n - 3 : n;
+            reason = "has no scheme - https:// or http:// is required";
+        }
+    }
+    fprintf(err, "error: %s ", what);
+    if (blanks) {
+        put_quoted_url(err, url);
+    } else {
+        fputs(url, err);
+    }
+    fprintf(err, " %s\n", reason);
+    if (hn == 0) {
+        fprintf(err, "  give https://<host>\n");
+    } else if (scheme != 0) {
+        fprintf(err, "  give %.*s%.*s\n", (int)scheme, scheme == 8 ?
+                "https://" : "http://", (int)hn, host);
+        return 2;                  /* the scheme was right: no http:// note */
+    } else {
+        fprintf(err, "  give https://%.*s\n", (int)hn, host);
+    }
+    print_http_commands(err);
+    return 2;
 }

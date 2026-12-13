@@ -7,9 +7,13 @@
  *           the terminal hook - never on the command's stdout - and the
  *           command logs in with it [the token request equals the one of the
  *           same passphrase given directly]; stdin data reaches `sign`
- *           unchanged; asked once per run; no answer / an empty answer ->
- *           exit 2 with zero requests; a usage error asks nothing; the
- *           prompt off -> no question),
+ *           unchanged; asked once per run; no answer -> exit 2 with zero
+ *           requests; a usage error asks nothing; the prompt off -> no
+ *           question),
+ *           REQ-TOOL-067 rev 2 (an empty answer is sent: the login's token
+ *           request equals the one of "" given directly, and differs from
+ *           another passphrase's; asked twice (init-device) an empty answer
+ *           is still exit 2 with nothing kept),
  *           REQ-TOOL-018 rev 6 (--mobile asks no passphrase),
  *           REQ-TOOL-020 rev 6 (a passphrase from the environment asks
  *           nothing)
@@ -208,15 +212,30 @@ static void test_ask_rules(void **state)
     assert_string_equal(text_of(t.out, 0), "");
     term_close(&t);
 
-    /* An empty answer and the end of input: exit 2, nothing kept. */
+    /* REQ-TOOL-067 rev 2: an empty answer is an answer - kept for the run
+     * like any other. */
+    term_open(&t, "\nsecond\n");
+    pw = NULL;
+    assert_int_equal(hem_tool_ask_passphrase(&pw, false, false, true, NULL), 0);
+    assert_non_null(pw);
+    assert_string_equal(pw, "");
+    pw = NULL;
+    assert_int_equal(hem_tool_ask_passphrase(&pw, false, false, true, NULL), 0);
+    assert_string_equal(pw, "");                      /* not asked again */
+    assert_int_equal((int)hem_tool_prompt_count(), 1);
+    term_close(&t);
+
+    /* Asked twice (a NEW device passphrase), an empty answer and the end of
+     * input: exit 2, nothing kept. */
     {
         FILE *err = tmpfile();
         assert_non_null(err);
-        term_open(&t, "\n");
+        term_open(&t, "\n\n");
         pw = NULL;
-        assert_int_equal(hem_tool_ask_passphrase(&pw, false, false, true, err),
+        assert_int_equal(hem_tool_ask_passphrase(&pw, false, true, false, err),
                          2);
         assert_null(pw);
+        assert_int_equal((int)hem_tool_prompt_count(), 1);
         term_close(&t);
         term_open(&t, "");
         assert_int_equal(hem_tool_ask_passphrase(&pw, false, false, true, err),
@@ -232,7 +251,9 @@ static void test_ask_rules(void **state)
                             "passphrase: \npassphrase (again): \n");
         term_close(&t);
         assert_non_null(strstr(text_of(err, 1),
-                               "error: no passphrase - the answer was empty"));
+                               "error: no passphrase - the answer was empty "
+                               "(the device's new passphrase cannot be "
+                               "empty)"));
         assert_non_null(strstr(text_of(err, 1),
                                "error: no passphrase - the input ended"));
         assert_non_null(strstr(text_of(err, 1),
@@ -253,6 +274,7 @@ static void test_command_logs_in_with_answer(void **state)
     env_t e;
     term_t t;
     char direct[2048];
+    char direct_empty[2048];
     (void)state;
 
     hem_tool_set_prompt_terminal(NULL, NULL);
@@ -285,10 +307,32 @@ static void test_command_logs_in_with_answer(void **state)
     assert_null(strstr(text_of(e.err, 0), "Kx7"));
     term_close(&t);
     env_close(&e);
+    /* REQ-TOOL-067 rev 2: an empty answer is sent - the token request is
+     * the one of "" given directly (the prompt off), not another's. */
+    hem_tool_set_prompt_terminal(NULL, NULL);
+    env_open(&e);
+    push_login(&e);
+    push(&e, "{\"rnd\":\"AQIDBA==\"}");
+    assert_int_equal(run_random(&e, "", "4", false), HEM_RANDOM_OK);
+    snprintf(direct_empty, sizeof direct_empty, "%s", token_body(&e, 0));
+    assert_string_not_equal(direct_empty, direct);
+    env_close(&e);
+
+    env_open(&e);
+    term_open(&t, "\n");
+    push_login(&e);
+    push(&e, "{\"rnd\":\"AQIDBA==\"}");
+    assert_int_equal(run_random(&e, NULL, "4", false), HEM_RANDOM_OK);
+    assert_string_equal(token_body(&e, 0), direct_empty);
+    assert_int_equal((int)requests(&e), 3);
+    assert_string_equal(text_of(e.out, 0), "01020304\n");
+    term_close(&t);
+    env_close(&e);
 }
 
-/* No answer, an empty answer: exit 2 with zero requests. A usage error asks
- * nothing. --mobile asks nothing. */
+/* No answer: exit 2 with zero requests. A usage error asks nothing.
+ * --mobile asks nothing. (An empty answer is sent: REQ-TOOL-067 rev 2, in
+ * test_command_logs_in_with_answer.) */
 static void test_command_refusals(void **state)
 {
     env_t e;
@@ -297,13 +341,6 @@ static void test_command_refusals(void **state)
 
     env_open(&e);
     term_open(&t, "");
-    assert_int_equal(run_random(&e, NULL, "4", false), HEM_RANDOM_USAGE);
-    assert_int_equal((int)requests(&e), 0);
-    term_close(&t);
-    env_close(&e);
-
-    env_open(&e);
-    term_open(&t, "\n");
     assert_int_equal(run_random(&e, NULL, "4", false), HEM_RANDOM_USAGE);
     assert_int_equal((int)requests(&e), 0);
     term_close(&t);

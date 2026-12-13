@@ -14,9 +14,14 @@
 #           REQ-TOOL-020 (rev 6: `--passphrase` was removed in 2.0.0 - in
 #           either spelling, on any command, before --help: exit 2 with one
 #           `error:` line naming EHEM_PASSPHRASE, the prompt and --mobile,
-#           the value never echoed, before the SDK init; rev 5: the top page
-#           names the common exit codes 12 / 13-14 / 15 / 16, each command
-#           page its own),
+#           the value never echoed, before the SDK init; rev 7: the top page
+#           lists every common exit code 0 / 1 / 2 / 12 .. 16 one row each,
+#           each command page its own),
+#           REQ-TOOL-068 rev 2 (a device URL without the https:// / http://
+#           scheme, with a misspelt or another scheme or without a host,
+#           from --url or EHEM_URL -> exit 2 naming the source and the fix
+#           (the host kept, none guessed), then the commands that take
+#           http:// - nothing sent; HTTP:// / HTTPS:// lowered and accepted),
 #           REQ-TOOL-039 (on the real binary: `keys types --wait` → exit 2
 #           naming the option and the command, before any SDK call;
 #           `keys types --url x` → 0; `random 16 --kid K` → exit 2 with the
@@ -194,7 +199,10 @@ expect_rc(0)
 expect_empty(_err)
 expect_in(_out "usage: hem-tool")
 expect_in(_out "--version")
-expect_in(_out "exit codes: 12 crypto library, 13/14 mobile, 15 firmware < 1.3.0, 16 device state; more: help <command>")
+expect_in(_out "\nexit codes (every command; its own codes: hem-tool help <command>):\n")
+foreach(_code 0 1 2 12 13 14 15 16)
+  expect_in(_out "\n  ${_code} ")          # REQ-TOOL-020 rev 7: one row each
+endforeach()
 
 run(version --help)
 expect_rc(0)
@@ -551,6 +559,61 @@ run(none --url ${_url} init-wizard)
 expect_rc(6)
 expect_in(_out "cancelled - nothing was sent to the device")
 expect_not_in(_err "EHEM_ERR_")
+
+# REQ-TOOL-068: the device URL names its scheme. No scheme, another scheme or
+# no host - from --url or from EHEM_URL - is exit 2 before any context is made
+# (nothing sent: a request to a closed port would say "connect"), naming the
+# source and the fix, then where http:// is allowed; the scheme in upper case
+# is lowered and accepted (the run reaches the closed port: exit 1).
+run(none --url prod.ence.do status)
+expect_rc(2)
+expect_empty(_out)
+expect_in(_err "error: --url prod.ence.do has no scheme - https:// or http:// is required\n  give https://prod.ence.do\n")
+expect_in(_err "http:// is for a device without its TLS certificate")
+expect_in(_err "status, checkin, init-device, init-wizard")
+expect_in(_err "the key and crypto commands need https://:")
+expect_not_in(_err "connect")
+expect_not_in(_err "EHEM_ERR_ARG")
+run(none --url ftp://prod.ence.do keys list)
+expect_rc(2)
+expect_in(_err "error: --url ftp://prod.ence.do - only https:// or http:// is allowed\n  give https://prod.ence.do\n")
+expect_not_in(_err "connect")
+run(none --url https:// status)
+expect_rc(2)
+expect_in(_err "error: --url https:// names no host\n  give https://<host>\n")
+run(none --url http:/prod.ence.do status)   # misspelt: the host kept
+expect_rc(2)
+expect_in(_err "error: --url http:/prod.ence.do has a misspelt scheme - https:// or http:// is required\n  give https://prod.ence.do\n")
+expect_not_in(_err "connect")
+function(run_env_url url)
+  execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env
+      --unset=EHEM_PASSPHRASE --unset=EHEM_MASTER_WORDS
+      --unset=EHEM_MASTER_SECRET_HEX
+      EHEM_URL=${url} EHEM_TEST_FORCE_MISMATCH=none
+      ${EHEM_TOOL} ${ARGN}
+    INPUT_FILE "${_empty_input}"
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err
+    TIMEOUT 60)
+  set(_rc "${rc}" PARENT_SCOPE)
+  set(_out "${out}" PARENT_SCOPE)
+  set(_err "${err}" PARENT_SCOPE)
+  set(_what "[EHEM_URL=${url}] hem-tool ${ARGN}" PARENT_SCOPE)
+endfunction()
+run_env_url(prod.ence.do status)
+expect_rc(2)
+expect_in(_err "error: EHEM_URL prod.ence.do has no scheme - https:// or http:// is required\n  give https://prod.ence.do\n")
+expect_not_in(_err "connect")
+run_env_url(HTTP://127.0.0.1:1 keys list)  # lowered: the http:// refusal
+expect_rc(2)
+expect_in(_err "keys list needs the device's https:// URL")
+run_env_url(HTTPS://127.0.0.1:1 status)    # lowered: reaches the closed port
+expect_rc(1)
+expect_in(_err "EHEM_ERR_UNREACHABLE")
+expect_not_in(_err "scheme")
+run(none --url ${_url} status)              # http:// passes the check
+expect_rc(1)
+expect_not_in(_err "scheme")
 
 run(none --version)
 expect_version_report()
