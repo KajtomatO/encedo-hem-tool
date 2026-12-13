@@ -1,0 +1,114 @@
+hem-tool 2.0.0-rc2 - release candidate: hem-tool for firmware 1.3.x on the SDK 2.0.0
+
+The second release candidate of hem-tool 2.0.0, now built on the final
+Encedo HEM C SDK 2.0.0. hem-tool 2.0 talks to HEM firmware 1.3.x only; for
+devices on firmware 1.2.x use hem-tool 1.3.0 (it stays the release for
+them, there is no maintenance branch). This candidate passed the CI live
+job on the virtual HEM (hem-playground, firmware 1.3.1-sim; both policy
+legs) and the integration suite on a physical PPA with firmware 1.3.1. The
+attended tests (init, wipe, phone pairing) run on this candidate before the
+final c-v2.0.0.
+
+## Changed since rc1
+
+- **SDK 2.0.0** (final; no library change from 2.0.0-rc1).
+- **`--url` needs a scheme.** A URL without `https://` or `http://` (for
+  example `--url prod.ence.do`), with another scheme or without a host is
+  exit 2 before any traffic; the message gives the `https://` form and
+  lists the commands that take `http://` (a device without its TLS
+  certificate). The scheme is case-insensitive.
+- **An empty passphrase is sent.** An empty answer at the passphrase prompt
+  goes to the device like any other (a wrong one is exit 1). `init-device`
+  still refuses an empty new passphrase (exit 2); an empty EHEM_PASSPHRASE
+  still counts as unset.
+- **`init-device` disk0 default** follows Encedo Manager: a quarter of the
+  card the device reports (whole GiB, at least 1 GiB, at most the card
+  minus 1 GiB); 4 GiB (8388608 sectors) when the card size is unknown or
+  under 2 GiB. The progress line names where the value came from.
+- **Top help:** no line cap any more; every common exit code (0-2, 12-16)
+  has its own line.
+- **Release:** the publish waits for the live job's two policy legs.
+
+## Changed since 1.3.0
+
+- **Firmware 1.3.x.** Every command checks the device first: firmware
+  below 1.3.0, or no readable version, is the new exit 15. `status` prints
+  its report, then exits 15.
+- **Device state is exit 16.** A request the device refuses because of its
+  state (busy, not ready, storage full, a format running; HTTP 409 / 503)
+  exits 16. Exceptions: `init-device` / `init-wizard` on an initialised
+  device stay 3, `ext pair` stays 4. A request the device rejects as
+  malformed (HTTP 400) stays exit 1.
+- **Removed (breaking):** `--passphrase`, `--master-words` and
+  `--master-secret-hex` are refused with exit 2, naming the replacement.
+  The passphrase comes from EHEM_PASSPHRASE, `--mobile`, or a hidden prompt
+  on the terminal; the master secret from `--master-file`,
+  EHEM_MASTER_WORDS or EHEM_MASTER_SECRET_HEX. `random --kid` is gone (the
+  device random needs no key; up to 8192 bytes in one request).
+- **New commands:** `hpke seal|open`, `xwing pub|encaps|decaps`, `kdf`,
+  `otp code|verify|derive`, `defrag check|start`, `config`, `verify`,
+  `ecdh`, `mac gen|verify`, `cipher encrypt|decrypt|wrap|unwrap`,
+  `attest show|token`, `keys import`. A cryptographic "no" (does not
+  verify, does not open) is exit 3 on each.
+- **Existing commands on 1.3.x:**
+  - `status`: the firmware 1.3.x health lines (format, fls_state, logger,
+    defrag, keystore) when the device reports them.
+  - `sign`: ML-DSA keys, `--deterministic` ECDSA, and `--p1363` for raw
+    r||s (DER stays the default).
+  - `keys gen`: the ECDH_RAW / HPKE modes and the SHA1 (OTP seed) type.
+  - `keys list --pubkey`: each key's public key, when the device policy
+    pubkey_in_list is set.
+  - `keys types`: 24 creatable types (SHA1 in a new group), exact raw
+    signature sizes.
+  - `keys update`: changes only the fields given (`--descr ""` removes
+    it).
+  - `keys rm`: one login for the whole command.
+  - `logs key`: verifies its proof against a fresh host challenge.
+  - `init-device`: `--policy`, `--factory` wipe, the disk0 size in
+    sectors (default: a quarter of the card, as Encedo Manager), the CSR
+    as PEM, and the post-init disk format waited out.
+  - `tls-recover`: waits out the post-init disk format too (exit 16 when
+    the bounded wait runs out).
+  - `wipe-device` / `reboot --wait`: follow a restart that happens inside
+    the request.
+  - `ext pair`: exit 4 when the device refuses the pairing (HTTP 409:
+    already paired, storage full, busy).
+  - `ext login --scope`: one scope or a set of up to 8, checked before the
+    push.
+  - `cert-install` / `recovery`: firmware 1.3.x stores a renewal at the
+    check-in, so the fix is a reboot and a verify (no install); the
+    passphrase is asked only when it is needed (cert-install).
+  - `--mobile`: one push per command (the scopes a command needs are
+    asked as one set).
+  - Protected keys are recognised by type and description, as well as by
+    label.
+- **Inputs and outputs:** byte options take `hex:` / `b64:` / `file:` /
+  `text:` values; secret outputs are created new (mode 0600) and never
+  overwrite; HPKE and cipher results travel in one ASCII envelope.
+- **Help:** families on one line each, every command's page lists its own
+  exit codes; an option a command does not take is exit 2.
+- **Version.** `hem-tool --version` reads:
+  ```
+  hem-tool 2.0.0
+  sdk:       encedo-hem 2.0.0
+  ```
+  The candidate's label is in the asset names and the archive's README.txt.
+
+## Unchanged
+
+The default URL, the startup check (exit 12), the pairing QR payload the
+Encedo Auth app accepts and the `--version` layout. Exit codes are in
+conformance/exit-codes.json.
+
+## Assets
+
+`hem-tool-2.0.0-rc2-linux-x86_64.tar.gz` (the glibc it needs: see its
+README.txt),
+`hem-tool-2.0.0-rc2-windows-x86_64.zip`, `SHA256SUMS`. Built against the
+SDK's published `encedo-hem-2.0.0-<os>-x86_64` packages, verified
+against that release's checksums. Verify before running:
+
+```
+sha256sum -c SHA256SUMS --ignore-missing   # Linux
+CertUtil -hashfile <file> SHA256            # Windows
+```
