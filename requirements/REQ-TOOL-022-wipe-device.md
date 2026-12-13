@@ -1,71 +1,87 @@
 ---
 id: REQ-TOOL-022
-title: hem-tool wipe-device — factory reset with an unbypassable confirmation
-status: approved
+title: hem-tool wipe-device - device wipe with an unbypassable confirmation
+status: draft
 priority: should
-revision: 3   # 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 2 = 2026-10-10 (STEP-M10-068): user decision "remove any hints about recovery" — the follow-up hint names init-device only; meaning change → draft; re-approved 2026-10-10 (user: "OK")
-source: user decision 2026-10-07 (M10: "add both init-device and wipe-device to the tool"; attended-only); REQ-SYS-014 (the binding); ARCHITECTURE.md §8 protected-key confirmation convention; approved 2026-10-07 (M10 decomposition, user go-ahead); rev 2: user decision 2026-10-10 ("remove any hints about recovery"), approved the same day ("… REQ-TOOL-022 rev 2 : OK"); moved from encedo-hem-c-api (requirements/REQ-TOOL-022-wipe-device.md at v1.2.0) by user decision 2026-10-27
-depends_on: ["REQ-SYS-014", "REQ-TOOL-018", "REQ-TEST-007"]
+revision: 4   # 2026-12-05: hem-tool 2.0 (SDK 2.0.0-rc1, firmware 1.3.x) - identity without devid (removed by firmware 1.3.0), what the classic wipe erases on 1.3.x (a PPA keeps its TLS files and web UI), the wipe mode (classic default, --factory in REQ-TOOL-035), --wait without a required down gap, 409 -> exit 16; critique pass the same day: the restart rule referenced from REQ-TOOL-014 rev 3. Meaning change -> draft. Rev 3 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0, text unchanged. Rev 2 = 2026-10-10: user decision "remove any hints about recovery" (kept)
+source: user decision 2026-10-07 (M10: "add both init-device and wipe-device to the tool"; attended-only); user decision 2026-12-05 (hem-tool 2.0 on firmware 1.3.x, wipe-device --factory, exit 16); encedo-hem-c-api 2.0.0-rc1 include/ehem/system.h ehem_system_wipeout(ctx, mode) ("EHEM_WIPE_CLASSIC: the configuration ... and the key flash ...; on a PPA /x509 and /app are emptied, while /tmp (the TLS key and certificate files of the device's domain) and the web UI are KEPT"; works in an FLS state and over http://; 400 -> ARG, 403 -> SCOPE_DENIED, 409 -> STATE; sub "U" or "M" only) and ehem_config_info ("The 1.x member devid is gone ... instanceid is the device identity"); SDK KNOWN-ISSUES 2.0.0-rc (the virtual HEM restarts without a down gap); ARCHITECTURE.md section 3 (the confirmation convention); rev 2: user decision 2026-10-10; moved from encedo-hem-c-api by user decision 2026-10-27
+depends_on: ["REQ-SYS-014", "REQ-TOOL-014", "REQ-TOOL-018", "REQ-TEST-007", "REQ-TOOL-031", "REQ-TOOL-032"]
 supersedes: null
 superseded_by: null
 traces:
   architecture: ["ARCHITECTURE.md#3-the-cli", "ARCHITECTURE.md#7-milestones"]
 ---
 
-# hem-tool wipe-device — factory reset with an unbypassable confirmation
+# hem-tool wipe-device - device wipe with an unbypassable confirmation
 
-`hem-tool wipe-device [--wait]` SHALL factory-reset the device through
-`ehem_system_wipeout` (REQ-SYS-014) only after an interactive
-confirmation that `--yes` does not satisfy: the tool prints the device's
-identity (hostname, `devid`, `instanceid` from `ehem_system_config`) and
-proceeds only when the operator types that hostname exactly.
+`hem-tool wipe-device [--factory] [--wait]` SHALL wipe the device only
+after an interactive confirmation that no option satisfies: the tool
+prints the device's identity (hostname and `instanceid` from the device
+configuration) and what the chosen wipe erases, and proceeds only when
+the operator types that hostname exactly.
 
-- **Auth:** passphrase only — the firmware demands token `sub` U or M
-  for config writes (REQ-SYS-014), so `--mobile` is rejected up front
-  with the same message shape as `ext pair --mobile` (REQ-TOOL-018).
-- **Flow:** login → `ehem_system_config` (identity shown) →
-  confirmation → `ehem_system_wipeout` → report "wipe accepted; the
-  device erases its configuration and restarts in ~2 s". With `--wait`:
-  poll `GET /api/system/status` over the device's **http://** URL
-  (HTTPS is gone with the TLS material) until it answers, bounded
-  (~180 s, reboot-style pacing), then print that the device is
-  uninitialised and point at `init-device`. Neither the output nor the
-  help points at `recovery` / `tls-recover` (rev 2, user decision
-  2026-10-10).
-- **Exit codes** (the reboot/tls-recover convention): 0 = wipe accepted
-  (and, with `--wait`, the device came back); 1 = login/device failure;
-  2 = usage/environment; 3 = confirmation declined; 4 = `--wait`
-  timeout.
-- DISRUPTIVE and irreversible; `--help` says so and names what is lost
-  (keys, user passwords, TLS material, logs).
+- **Auth:** passphrase only - firmware 1.3.x demands token `sub` U or M
+  for the wipe (a config write), so `--mobile` is rejected up front
+  (REQ-TOOL-018), exit 2.
+- **Modes:** the classic wipe by default; `--factory` selects the factory
+  wipe (REQ-TOOL-035).
+- **What the classic wipe erases** (firmware 1.3.1), shown before the
+  confirmation and in the help: the configuration, the user and master
+  passwords, the whole key storage - every key, the paired phones, the
+  device's TLS key and certificate records - and the device policy. A PPA keeps its internal disk: the Encedo
+  Manager web UI and its TLS files, so it answers over HTTPS again while
+  uninitialised (use `--factory` to erase those too).
+- **Flow:** firmware check (REQ-TOOL-031) -> login -> configuration read
+  (identity) -> confirmation -> the wipe -> "wipe accepted; the device
+  erases its configuration and restarts in ~2 s". With `--wait`: poll
+  the status over the device's `http://` URL (bounded, ~180 s) until it
+  has restarted by the rule of REQ-TOOL-014 (the uptime read before the
+  wipe is the reference), then print that it is uninitialised and point
+  at `init-device` (over `http://`). Neither the output nor the help points at `recovery` /
+  `tls-recover` (rev 2, user decision 2026-10-10; on firmware 1.3.x the
+  HTTPS hint belongs to `init-device`, REQ-TOOL-021).
+- **Works** on a device in a self-test failure (FLS) state - the way out
+  of a key storage that fails its check at every boot - and over
+  `http://`.
+- **Exit codes:** 0 = wipe accepted (and, with `--wait`, the device came
+  back); 1 = login / device failure (a 400 included, REQ-TOOL-037); 2 =
+  usage; 3 = confirmation declined; 4 = `--wait` timeout; common: 15
+  (firmware), 16 (409: a software install or a disk format in progress).
+- DISRUPTIVE and irreversible; `--help` says so and names what each mode
+  erases.
 
 **Rationale:** the wipe is the most destructive call in the API and the
 precondition for re-initialisation. The typed-hostname confirmation
-reuses the protected-key idea (explicit, per-target, `--yes` ignored)
-with a stronger token than `YES`, because the target is the whole
-device.
+reuses the protected-key idea (explicit, per-target, no `--yes`) with a
+stronger token than `YES`, because the target is the whole device. Rev 4
+follows firmware 1.3.x: `devid` no longer exists, the classic wipe keeps
+a PPA's disk (rev 3's "HTTPS is gone with the TLS material" is false
+there), a second mode exists, and a busy device refuses with 409.
 
 **Acceptance criteria:**
-- [x] Unit (hem-tool-core, fake transport): declined confirmation → exit
-      3 with zero device writes; wrong hostname → exit 3; correct
-      hostname → the wipeout request is sent exactly once; `--yes` does
-      not skip the prompt (the command has no such option); `--mobile` →
-      exit 2 naming the sub="U" constraint; `--wait` poll until status
-      answers / exit 4 on exhaustion. *(STEP-M10-030, 2026-10-09:
-      tests/unit/test_wipe.c, six cases.)*
-- [x] **Attended-only** (REQ-TEST-007): no live CTest. Evidence to record
-      here: date, device, typed confirmation, observed restart, device
-      back uninitialised. *(2026-10-10, attended by the user, v1.1.0-rc4
-      release binaries, dev device my.ence.do, FW v1.2.2: the device was
-      wiped after the Windows test and again after the Linux test (the
-      typed hostname is the only way past the prompt — there is no
-      --yes); afterwards `hem-tool --url http://my.ence.do status`
-      (read-only) showed it restarted and back uninitialised — `inited:
-      no`, uptime 602 s — and still serving HTTPS with its trusted
-      certificate (`https: yes`): this wipe kept the TLS material.)*
-- [x] Rev 2: neither the wipe-device output nor its help mentions
-      `recovery` / `tls-recover`. *(wipe.c "next:" line, registry.c help;
-      STEP-M10-068, 2026-10-10; ./dev ci 47/47 gcc + clang.)*
-- [x] `--help` and the per-command help (REQ-TOOL-020) document the
-      confirmation, the irreversibility and the follow-up commands.
-      *(registry.c entry, STEP-M10-030, 2026-10-09.)*
+- [ ] Unit (fake transport, firmware 1.3.x replies; the config shape of
+      the SDK's tests/unit/test_config.c `test_config_get_full`, the
+      wipe statuses of `test_wipeout_200_drops_session` /
+      `test_wipeout_409_state`): declined -> exit 3 with zero device
+      writes; wrong hostname -> exit 3; correct hostname -> exactly one
+      `POST /api/system/config` with `{"wipeout":true}`; the prompt shows
+      hostname and instanceid and no `devid` line; `--mobile` -> exit 2
+      naming the sub="U" constraint; 409 -> exit 16; 400 -> exit 1.
+- [ ] Unit: `--wait` - status replies down then up -> exit 0; replies
+      always up with an uptime below the pre-wipe one -> exit 0; never
+      restarted within the (test-shortened) bound -> exit 4.
+- [ ] Unit: the classic prompt names the keys, the paired phones and the
+      policy and says a PPA keeps its web UI and TLS files.
+- [ ] Rev 2 (kept): neither the output nor the help mentions `recovery`
+      / `tls-recover`.
+- [ ] Live, disposable class (virtual HEM, the live job's last step, on
+      the module the job created): `printf '<host>\n' | wipe-device
+      --wait` exits 0, `status` over `http://` shows `inited: no`; the
+      job initialises the module again.
+- [ ] Attended (REQ-TEST-007, physical device on firmware 1.3.x): date,
+      device, typed confirmation, observed restart, the device back
+      uninitialised with HTTPS still answering (PPA, classic); recorded
+      here.
+- [ ] `--help` and the per-command help (REQ-TOOL-020) document the
+      confirmation, both modes, the irreversibility and the follow-up
+      command.

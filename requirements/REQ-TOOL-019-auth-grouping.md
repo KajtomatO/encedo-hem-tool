@@ -1,10 +1,10 @@
 ---
 id: REQ-TOOL-019
 title: hem-tool auth-requirement transparency in the command listing
-status: approved
+status: draft
 priority: should
-revision: 3   # 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 2 = 
-source: user decision 2026-08-06 (M9 scope reshape, ARCHITECTURE.md §11); rev 2 = user decision 2026-10-07 (M10: "manual recovery" help section; init-device / wipe-device / recovery added) — meaning change, status reset to draft per §3.3, §6.2 reported in chat 2026-10-07; encedo_firmware api_system.c:1060-1066 (config POST demands sub U/M); approved 2026-10-07 (M10 decomposition, user go-ahead); moved from encedo-hem-c-api (requirements/REQ-TOOL-019-auth-grouping.md at v1.2.0) by user decision 2026-10-27
+revision: 6   # 2026-12-13 (REQ-TOOL-020 rev 7, user decision on DECISIONS-TO-CONFIRM item 1): the top page lists `sign` and `verify` on their own lines (no shared `sign|verify` line) - the acceptance criterion names them apart; the classes are unchanged. Rev 5 = 2026-12-05 (second set of user decisions, (a)): membership extended with verify, ecdh, mac gen / verify, cipher encrypt / decrypt / wrap / unwrap, attest show / token and keys import - all any-bearer (their scopes: keymgmt:use:<KID>, system:config, any token, keymgmt:imp; none demands sub U); the listing shares one line for sign and verify (REQ-TOOL-020 rev 6). Meaning change (membership) -> draft. Rev 4 = 2026-12-05: hem-tool 2.0 (SDK 2.0.0-rc1, firmware 1.3.x) - membership extended with the 2.0 commands (hpke, xwing, kdf, otp, defrag, config; keys types and init-wizard named), the passphrase-only facts re-sourced to firmware 1.3.x, defrag start's class conditional on the hardware check of REQ-TOOL-052, a family listed as one line per auth group (REQ-TOOL-020 rev 5 - an intermediate draft of 2026-12-05, never in the repository; now rev 6). Meaning change (membership) -> draft, section 6.2 impact to run before approval. Rev 3 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0, text unchanged. Rev 2 = 2026-10-07 (M10: the "manual recovery" section)
+source: user decision 2026-08-06 (M9 scope reshape); rev 5 = user decision 2026-12-05, second set (a) (the new commands; their scopes from encedo-hem-c-api 2.0.0-rc1 crypto.h / keymgmt.h / system.h); rev 2 = user decision 2026-10-07 (M10: "manual recovery" help section); user decision 2026-12-05 (hem-tool 2.0, scope "Everything bound": the new commands); encedo-hem-c-api 2.0.0-rc1 include/ehem/system.h ehem_system_wipeout ("the firmware also demands a passphrase or master session (token sub "U" or "M"): a mobile or authenticator session is refused with 403" - every config write), include/ehem/auth.h ehem_login_mobile (mobile bearers carry the authenticator kid as `sub`; the pairing endpoints demand sub="U"), ehem_system_config / ehem_system_defrag_check ("system:config" from any role), ehem_system_defrag_start ("scope exactly system:config", role not documented); the 1.x source encedo_firmware api_system.c:1060-1066 (firmware 1.2.2) kept as history; moved from encedo-hem-c-api (requirements/REQ-TOOL-019-auth-grouping.md at v1.2.0) by user decision 2026-10-27
 depends_on: ["REQ-TOOL-018"]
 supersedes: null
 superseded_by: null
@@ -15,77 +15,73 @@ traces:
 # hem-tool auth-requirement transparency in the command listing
 
 hem-tool's top-level command listing SHALL group commands by their
-authentication requirement — **none**, **any bearer** (passphrase or
-`--mobile`), and **passphrase-only** — followed by a separate trailing
+authentication requirement - **none**, **any bearer** (passphrase or
+`--mobile`), and **passphrase-only** - followed by a separate trailing
 section **"manual recovery"** that lists `cert-install` and
 `tls-recover` (the building blocks `recovery` drives) in place of their
-auth group (rev 2, user decision 2026-10-07).
+auth group.
 
-- Membership (derived from device facts, finalized in code; rev 2
-  additions marked M10):
-  - **none:** `status`, `checkin`, `init-device` (M10 — the passphrase
-    it takes is input data, not a credential);
-  - **any bearer, mobile-capable:** `keys list/pub/gen/rm/update`,
-    `sign`, `random`, `logs list/get/key`, `selftest`, `reboot`,
-    `ext list`, `ext login` (mobile by definition);
-  - **passphrase-only:** `ext pair` (the device demands `sub="U"` for
-    the pairing trio, REQ-AUTH-006 — mobile bearers carry
-    `sub=base64(kid)` and cannot manage pairings); M10: `wipe-device`
-    and `recovery` (config writes demand `sub` U/M — see the open
-    criterion);
+- **Membership** (device facts, data in the command registry):
+  - **none:** `status`, `checkin`, `init-device`, `init-wizard` (the
+    passphrase they take is input data, not a credential), `keys types`
+    (local, no device);
+  - **any bearer, mobile-capable:** `keys list / pub / gen / import /
+    rm / update`, `sign`, `verify`, `random`, `ecdh`, `mac gen /
+    verify`, `cipher encrypt / decrypt / wrap / unwrap`, `hpke seal /
+    open`, `xwing pub / encaps / decaps`, `kdf`, `otp code / verify /
+    derive`, `attest show / token`, `logs list / get / key`, `ext list`,
+    `ext login` (mobile by definition), `config`, `selftest`, `defrag
+    check`, `defrag start` (expected - see below), `reboot`;
+  - **passphrase-only:** `ext pair` (the pairing endpoints demand token
+    `sub="U"`; a mobile bearer carries the authenticator's kid);
+    `wipe-device` and `recovery` (config writes demand `sub` U or M on
+    firmware 1.3.x; a mobile session gets 403);
   - **manual recovery (trailing section):** `cert-install`,
-    `tls-recover` — each still carries its auth class in per-command
-    help (REQ-TOOL-020).
-- The grouping is **data**, not prose: each command's auth class and
-  its section live in the shared command registry in hem-tool-core (the
-  same single source of truth REQ-TOOL-020's per-command help renders),
-  so the listing can never drift from what the commands actually
-  enforce.
+    `tls-recover` (config writes: passphrase only) - each still states
+    its auth class on its own help page (REQ-TOOL-020).
+- **`defrag start`** is listed with the bearer commands until the
+  attended check of REQ-TOOL-052 shows whether the device accepts a
+  mobile bearer for the reclaim; if it does not, the command moves to
+  passphrase-only (its `defrag check` sibling stays a bearer command, and
+  the `defrag` family then has one line in each group).
+- **The listing renders a subcommand family as one line per auth group**
+  (REQ-TOOL-020): `keys` (`list|pub|gen|import|rm|update`) in the bearer group
+  while `keys types` stays in the none group; `ext` (`list|login`) in the
+  bearer group while `ext pair` stays passphrase-only.
+- **The grouping is data**, not prose: each command's auth class and its
+  section live in the shared command registry (the single source of truth
+  REQ-TOOL-020's help renders), and the `--mobile` guard
+  (REQ-TOOL-018) reads the same data, so the listing can never drift from
+  what the commands enforce.
 
 **Rationale:** the user asked (2026-08-06) for the tool to be honest
-about which commands need which access — today a user discovers
-credential requirements only by hitting an auth error. Grouping the
-listing makes the tool's security model legible at a glance and
-documents the one real device constraint (pairing is passphrase-only).
+about which commands need which access. hem-tool 2.0.0 adds a dozen
+subcommands; each needs its class from device facts, and firmware 1.3.x
+keeps the two 1.2.2 constraints (pairing needs `sub="U"`, a config write
+needs `sub` U or M). Whether a mobile bearer may start a reclaim is not
+documented by the device library, so the class of `defrag start` is
+settled on hardware rather than guessed.
 
 **Acceptance criteria:**
-- [x] Top-level help renders the three groups with meaningful headers
-      (none / bearer: "passphrase or --mobile" / passphrase-only:
-      "the device demands sub=\"U\""), in that order
-      (test_registry.c test_auth_classes, 2026-08-06).
-- [x] Unit: every registered command carries an auth class and full
-      descriptions (test_registry_complete walks the table — a new
-      command with missing fields fails); the rendered listing places
-      status under none and ext pair under passphrase-only
-      (test_registry.c, 2026-08-06).
-- [x] The auth class shown matches enforced behavior, one command per
-      group: status/checkin never log in (no login call), keys list
-      accepts either credential (test_tool_auth.c mobile run), ext pair
-      rejects --mobile (test_tool_auth.c) — spot-checks in
-      test_registry.c test_auth_classes (2026-08-06).
-- [x] Rev 2 (M10): the listing renders the "manual recovery" section
-      after the three auth groups with `cert-install` and `tls-recover`
-      in it and nowhere else; `recovery`, `wipe-device`, `init-device`
-      appear in their auth groups as they land (STEP-M10-030/040/060);
-      the section membership is registry data (`hem_command.section`).
-      *(STEP-M10-050, 2026-10-09: tests/unit/test_registry.c
-      test_manual_recovery_section — section + class data, listing order,
-      no occurrence above the header, reboot still in the bearer group,
-      per-command help wording; tests/unit/test_tool_auth.c
-      test_auth_class_guard — `hem_tool_check_auth_class` refuses --mobile
-      for every PASSPHRASE_ONLY command with the sub="U"/"M" reason and
-      passes bearer / no-auth / unknown commands; main.c calls it from
-      the registry before any traffic.)*
-- [x] RESOLVED by firmware read (STEP-M10-050, 2026-10-09; the device
-      cert is currently valid, so no live `--mobile` probe was possible):
-      `api_post_system_config` (`api_system.c:1052-1066`) requires scope
-      `system:config` AND token `sub` ∈ {U, M} — a mobile bearer
-      (`sub=base64(kid)`) gets 403 — so `cert-install` (cert install =
-      config write) and `tls-recover` (bundle install = config write) are
-      **passphrase-only**; rev 1 listed them as mobile-capable in error.
-      `api_get_system_reboot` (`api_system.c:2174-2213`) checks scope only
-      (config / upgrade / shutdown) with no `sub` test, so `reboot` stays
-      mobile-capable. Registry classes changed accordingly; the guard
-      (`hem_tool_check_auth_class`, enforced in main.c from the registry
-      data) refuses `--mobile` for every PASSPHRASE_ONLY command before any
-      traffic. Recorded in REQ-TOOL-018 rev 3.
+- [ ] Unit (test_registry `test_auth_classes` extended): every 2.0
+      command carries the class listed above; the rendered top page puts
+      `keys types` and `init-wizard` under none, the `hpke`, `xwing`,
+      `kdf`, `otp`, `defrag`, `config`, `sign`, `verify`, `ecdh`, `mac`,
+      `cipher`, `attest` lines under the bearer group, and
+      `ext pair`, `wipe-device`, `recovery` under passphrase-only.
+- [ ] Unit (test_tool_auth.c `test_auth_class_guard`): `--mobile` is
+      refused with exit 2 and zero traffic for every passphrase-only and
+      manual-recovery command, and passes for every bearer command.
+- [ ] Unit: the folded family lines appear once per group that holds a
+      member of the family (`keys` in bearer, `keys types` in none; `ext`
+      in bearer, `ext pair` in passphrase-only).
+- [ ] Attended (physical device on firmware 1.3.x, a paired phone): a
+      config write with a mobile bearer (`wipe-device` forced past the
+      guard in a test build, or the device library's own record) gets
+      403, re-confirming the passphrase-only class on 1.3.x; `defrag
+      start --mobile` per REQ-TOOL-052; recorded here.
+- [x] (rev 1-3 record) test_registry.c `test_auth_classes`,
+      `test_registry_complete`, `test_manual_recovery_section`;
+      test_tool_auth.c `test_auth_class_guard`; the firmware 1.2.2 read of
+      `api_post_system_config` / `api_get_system_reboot` (STEP-M10-050,
+      2026-10-09); re-run on SDK 2.0 is part of the rev 4 rework.

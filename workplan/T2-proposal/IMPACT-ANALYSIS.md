@@ -2,8 +2,36 @@
 
 **hem-tool 2.0.0 on encedo-hem-c-api 2.0.0-rc1 (device firmware 1.3.x)**
 
-Status: REPORT, produced 2026-12-05. Per section 6.2 step 4, nothing has
-been applied:
+Status: APPROVED by the user 2026-12-13 ("IMPACT-ANALYSIS.md is
+acepted"), as written. Section 6.2 step 5 (section 7 below) is applied in
+the working tree, uncommitted:
+
+- step 1: the 24 revised texts replaced their files in `requirements/`,
+  each at `status: draft` until the user re-approves it; `revised/` is
+  removed (its texts are in git history at c550433), and so is the
+  BACKLOG item 9 text it held (BACKLOG.md carries it);
+- step 2: `scripts/trace_cfg.py` has the section 5 REVERIFY cells and a
+  new STAMP / TOTALS_NOTE / OPEN_CRITERIA; the two OPEN criteria are
+  closed, because the user accepted DECISIONS items 6 and 33 the same day
+  (REQ-TOOL-008 rev 4, REQ-TOOL-021 rev 8);
+- step 3 waits: the T2 steps go into `workplan/todo/` only after the
+  decomposition (STEPS.md) is approved;
+- step 4, the TRACE regeneration, is the lead's.
+
+Changed after the approval, by the user's answers of 2026-12-13 on
+DECISIONS-TO-CONFIRM.md (item 1: the top-help cap dropped; item 16: an
+empty passphrase is sent) and their requests of the same day, each in a
+dated revision note, still `draft`: REQ-TOOL-019 rev 6, REQ-TOOL-020
+rev 7-8, REQ-TOOL-028 rev 10, REQ-TOOL-067 rev 2, the new REQ-TOOL-068
+(URL scheme), REQ-PKG-001 rev 3 / REQ-PKG-003 rev 6 / REQ-PKG-005 rev 5
+(the SDK's final 2.0.0 pinned, hem-playground c740331) and REQ-PKG-004
+rev 4 (dev's target resolution). So the rows below on the 45-line page
+(sections 2.1, 4 TOOL-020, 5 REQ-TOOL-020), the common `2` "an empty
+answer" (section 3.1) and the rc1 pin (sections 4 PKG-001, 5
+REQ-PKG-001) describe the state that was approved, not the current one.
+
+As produced (2026-12-05), per section 6.2 step 4, nothing had been
+applied:
 
 - every approved REQ file in `requirements/` is unchanged;
 - `scripts/trace_cfg.py` is unchanged;
@@ -347,6 +375,10 @@ Reported only. Per the task, nothing under `c/` was changed.
 
 ## 7. Applying it, once approved (section 6.2 step 5)
 
+Approved 2026-12-13; steps 1 and 2 are applied (uncommitted), step 3
+waits for the decomposition's approval, step 4 is the lead's (see the
+status at the top).
+
 1. Replace each changed REQ in `requirements/` with its proposed text from
    `revised/`. Each keeps `status: draft` until the human re-approves it
    (Claude never approves). Only now may the docs and vectors of section 1
@@ -358,3 +390,26 @@ Reported only. Per the task, nothing under `c/` was changed.
 3. Do not reopen any T1 step. Create the T2 steps (STEPS.md) in
    `workplan/todo/` after the decomposition is approved (section 5.3).
 4. `python3 scripts/trace_gen.py requirements/TRACE.md`, then report.
+
+## 8. Addendum 2026-12-13: the top-help cap (DECISIONS item 1) - APPROVED 2026-12-13, applied
+
+The user's answer to item 1 ("I do not see a need to reducue it so, it can
+be bigger.") dropped the 45-line cap (REQ-TOOL-020, draft). Two APPROVED
+REQs still state the cap; their behaviour is unchanged, only the cap
+sentence is wrong now. Proposed wording-only revisions (not applied -
+changing an approved REQ needs the user's approval, section 6.2):
+
+| REQ | where | now | proposed |
+|---|---|---|---|
+| REQ-TOOL-025 rev 6 -> 7 | statement, line 41 | "The top-level help stays within its 45-line cap: `--version` is folded into the existing usage lines, not a new option line." | "`--version` is folded into the existing usage lines of the top-level help, not a new option line." |
+| REQ-TOOL-025 | criterion, line 91 | "Top-level help <= 45 lines with the usage line amended (test_registry test_top_page_shape stays green)." | "The top-level help's usage line names `hem-tool --version` (test_registry test_top_page_shape)." - the recorded 43-line note kept as history |
+| REQ-TOOL-024 rev 10 -> 11 | criterion, line 184 | "the exit code in the help page's exit-code note (page still <= 45 lines, REQ-TOOL-020)" | "the exit code in the help page's exit-code block (REQ-TOOL-020)" |
+
+Affected code and tests: none (test_registry already checks the usage line
+and the exit-code block). Each file goes to `status: draft` with the
+revision note, then back to the user for approval. Needs-reverify: none
+(no behaviour change).
+
+**Approved 2026-12-13** (user: "Approve"). Applied the same day:
+REQ-TOOL-025 rev 7 and REQ-TOOL-024 rev 11, both `status: draft` until
+the user re-approves them with the other T2 drafts.

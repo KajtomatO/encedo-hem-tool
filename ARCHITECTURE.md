@@ -12,15 +12,17 @@ specification and the C sources came from that SDK repository at its 1.2.0
 (user decision 2026-10-27: hem-tool is its own deliverable).
 
 **hem-tool 2.0.0 (milestone T2, §7) is in preparation:** the C
-implementation on SDK encedo-hem-c-api **2.0.0-rc1**, which supports
-devices on firmware **1.3.x** only, with the device's 2.0 feature set
-bound: HPKE, X-Wing, KDF, HOTP/TOTP, ECDH, HMAC, AES / ChaCha20 ciphers and
-key wrap, attestation, key import, the storage reclaim and the device
-policy (user decisions of 2026-12-05, §1). It is implemented on
-`development` and verified on the virtual HEM (hem-playground);
-`c-v2.0.0-rc1` is published as a pre-release. Its plan, its new
-requirements and the revisions of approved ones await the user's
-approval.
+implementation on SDK encedo-hem-c-api **2.0.0** (the final release,
+pinned 2026-12-13), which supports devices on firmware **1.3.x** only,
+with the device's 2.0 feature set bound: HPKE, X-Wing, KDF, HOTP/TOTP,
+ECDH, HMAC, AES / ChaCha20 ciphers and key wrap, attestation, key import,
+the storage reclaim and the device policy (user decisions of 2026-12-05,
+§1). It is implemented on `development` and verified on the virtual HEM
+(hem-playground); `c-v2.0.0-rc1` (on the SDK's 2.0.0-rc1) is published as
+a pre-release, and `c-v2.0.0-rc2` on the final SDK is next. The user
+answered the T2 decisions and approved its impact analysis on
+2026-12-13; its requirements (all at `draft`) and its decomposition await
+the user's approval.
 **hem-tool 1.3.0 stays the release for devices on firmware 1.2.2.**
 
 ## 1. Decisions (fixed)
@@ -100,31 +102,52 @@ milestone T2):
     (4 GiB, the 1.x value; the Manager's form sends 1 GiB there - the
     user kept 4 GiB, 2026-12-05, DECISIONS-TO-CONFIRM item 56). The SDK cannot omit the value
     (`storage_disk0size` "REQUIRED (> 0)", `include/ehem/auth.h`); the
-    progress line names where it came from (REQ-TOOL-021 rev 7, draft).
+    progress line names where it came from (REQ-TOOL-021 rev 7-8, draft).
 15. **The release waits for the `live` job** ("Make release wait"): no
     release or pre-release is published unless the `live` job passed on
     both policy legs on that same tag. The job is the reusable workflow
     `c-live.yml`; C CI calls it on a dispatch, C release on `c-v*` tags,
-    and its `release` job needs it (REQ-PKG-005 rev 4, REQ-PKG-003 rev 5,
-    drafts).
+    and its `release` job needs it (REQ-PKG-005 rev 4-5, REQ-PKG-003
+    rev 5-6, drafts).
+
+User decisions of 2026-12-13, answering the T2 proposal and the rc1 round
+(`workplan/T2-proposal/DECISIONS-TO-CONFIRM.md`):
+
+16. **No cap on the top-level help** ("I do not see a need  to reducue it
+    so, it can be bigger"): the 45-line cap and its compactions are gone
+    (section 3; REQ-TOOL-020 rev 7-8).
+17. **An empty passphrase is sent** ("allow """): the login sends it and
+    the device decides; only `init-device`, which sets the passphrase,
+    refuses an empty one (section 3; REQ-TOOL-067 rev 2).
+18. **Nothing outside this repository**: `c/dev` and every other file
+    reference no sibling checkout - the device credentials file is
+    `hem.env` at the repository root, the playground is cloned from
+    GitHub at the pin (section 5.1; REQ-PKG-004 rev 4).
+19. **A URL without `https://` or `http://` is refused** with a message
+    saying which is required and where `http://` is allowed (section
+    3; REQ-TOOL-068, new).
+20. **The SDK's final 2.0.0 is pinned** (with hem-playground `c740331`,
+    the commit its v2.0.0 live job pins), and `c-v2.0.0-rc2` is the rc on
+    it before the final tag (REQ-PKG-001 rev 3, REQ-PKG-003 rev 6,
+    REQ-PKG-005 rev 5). Every other default of the proposal was accepted
+    as written.
 
 **The 1.x line.** hem-tool 1.3.0 (on SDK 1.2.0) stays the release for
 devices on firmware 1.2.2; hem-tool 2.x refuses those devices with exit 15
 and names 1.3.0. There is no maintenance branch - a 1.x fix would need a
 decision of its own.
 
-**Not yet approved.** Decisions 9-15 change §3-§5 below, and §3-§5 are
-what approved requirements trace to: these section edits are themselves
-changed items of the T2 impact analysis (REQUIREMENTS-MANAGEMENT.md §6.2,
-`workplan/T2-proposal/IMPACT-ANALYSIS.md`) and are not to be committed
-before it is approved. The approved texts in `requirements/` (REQ-TOOL-003
-... 012, 014 ... 016, 018 ... 023, 027, 028 and REQ-PKG-001 / 003 / 004;
-REQ-TOOL-013, 017, 024 and 025 keep their texts) stay as they are until
-that analysis is approved; their revised texts wait in
-`workplan/T2-proposal/revised/`. The new REQ-TOOL-031 ... 067 and
-REQ-PKG-005 are in `requirements/` at status `draft`. The defaults Claude
-chose where the decisions left a question open are listed in §7 T2 for
-confirmation.
+**Approval state.** Decisions 9-20 change §3-§5 below, and §3-§5 are
+what approved requirements trace to: these section edits are changed
+items of the T2 impact analysis (REQUIREMENTS-MANAGEMENT.md §6.2,
+`workplan/T2-proposal/IMPACT-ANALYSIS.md`), which the user approved on
+2026-12-13. Its revised texts of REQ-TOOL-003 ... 012, 014 ... 016,
+018 ... 023, 027, 028 and REQ-PKG-001 / 003 / 004 replaced their files in
+`requirements/` at status `draft` (REQ-TOOL-013, 017, 024 and 025 keep
+their approved texts); with the new REQ-TOOL-031 ... 068 and REQ-PKG-005
+they wait for the user's approval. The defaults Claude chose where the
+decisions left a question open are listed in §7 T2; the user confirmed
+them on 2026-12-13 except the two of decisions 16 and 17.
 
 ## 2. Specification and conformance
 
@@ -150,7 +173,7 @@ moved here from encedo-hem-c-api's ARCHITECTURE.md §8 at 1.2.0; hem-tool
 2.0.0 (§1 decisions 9-15) is described with what changed marked **2.0**.
 The 2.0 texts are drafts: revisions of REQ-TOOL-003 ... 012, 014 ... 016,
 018 ... 023, 027 and 028 (REQ-TOOL-013, 017, 024 and 025 are unchanged) and
-the new REQ-TOOL-031 ... 067 (§7 T2).
+the new REQ-TOOL-031 ... 068 (§7 T2).
 
 - **Grouping and help** (REQ-TOOL-017/019/020). Commands are grouped by
   what they need - none (`status`, `checkin`, `init-device`, `init-wizard`,
@@ -161,10 +184,12 @@ the new REQ-TOOL-031 ... 067 (§7 T2).
   only (`ext pair` - the device demands `sub="U"` for pairing changes;
   `wipe-device` and `recovery` - config writes). A "manual recovery"
   section lists the building blocks of `recovery` (`cert-install`,
-  `tls-recover`). The top-level help is capped at 45 lines; **2.0** fits 47
-  commands into it by folding a family onto one line (`keys`, `mac`,
-  `cipher`, `hpke`, `xwing`, `otp`, `attest`, `logs`, `ext`, `defrag`;
-  `sign|verify` share a line) and closes with the common exit codes.
+  `tls-recover`). **2.0** lists 47 commands on the top-level page by
+  folding a family onto one line per auth group (`keys`, `mac`, `cipher`,
+  `hpke`, `xwing`, `otp`, `attest`, `logs`, `ext`, `defrag`), every line
+  within 80 columns, and closes with one row per common exit code. The
+  1.x 45-line cap is gone (section 1 decision 16; 57 lines on
+  2026-12-13).
   `hem-tool help <command>` (= `<command> --help`) is the per-command page;
   **2.0** gives each page an "exit codes:" section.
 - **Firmware (2.0, REQ-TOOL-031).** hem-tool 2.x supports firmware 1.3.0
@@ -184,12 +209,24 @@ the new REQ-TOOL-031 ... 067 (§7 T2).
   (already initialised, confirmed by a status read) and `ext pair` 4. Each
   command's own codes are on its help page.
 - **Credentials.** The device URL from `--url` / `EHEM_URL` (default
-  `https://my.ence.do`). **2.0:** the passphrase comes from
+  `https://my.ence.do`). **2.0:** a URL that does not start with
+  `https://` or `http://` and a host (`prod.ence.do`, `ftp://...`, a
+  misspelt scheme, blanks around it) is exit 2 before anything is sent;
+  the message names the source, says `https://` or `http://` is required,
+  gives the URL to use, and lists the commands that take `http://` (a
+  device without its TLS certificate: uninitialised, wiped, or HTTPS
+  lost) and those that need `https://` - one table with the `http://`
+  refusal of the key and crypto commands; the scheme is accepted in any
+  case (REQ-TOOL-068). **2.0:** the passphrase comes from
   `EHEM_PASSPHRASE` or a hidden prompt on the terminal (`/dev/tty`;
   `CONIN$` on Windows), asked once per run after the local checks and
   before the firmware check - `init-device` asks twice, `cert-install` only
   once an install is needed; with no terminal the run ends with exit 2
-  (REQ-TOOL-067). `--passphrase`, `--master-words` and
+  (REQ-TOOL-067). An empty answer is sent like any other passphrase and
+  the device decides (a 401: exit 1), except by `init-device`, where it
+  would become the device's passphrase (exit 2); an empty
+  `EHEM_PASSPHRASE` counts as unset (section 1 decision 17). `--passphrase`,
+  `--master-words` and
   `--master-secret-hex` are removed: exit 2, the value never echoed, the
   message naming the replacement (`EHEM_PASSPHRASE`, the prompt or
   `--mobile`; `EHEM_MASTER_WORDS`, `EHEM_MASTER_SECRET_HEX` or
@@ -302,8 +339,8 @@ the new REQ-TOOL-031 ... 067 (§7 T2).
 
 Carried over from the SDK's §9; from 2.0.0 the live labels run on the
 **virtual HEM** (hem-playground, firmware `v1.3.1-sim`) as the SDK's do -
-locally and in CI (§1 decision 10; REQ-PKG-004 rev 3 and REQ-PKG-005,
-drafts):
+locally and in CI (§1 decision 10; REQ-PKG-004 rev 4 and REQ-PKG-005
+rev 5, drafts):
 
 - **Unit** (CTest label `unit`, or the implementation's equivalent): no
   network; every command driven through a fake transport with scripted
@@ -358,9 +395,11 @@ drafts):
   both platforms. The outcome of an attended run is recorded as evidence
   in the owning REQ and step.
 - **Pacing.** The SDK's KNOWN-ISSUES record a stall of the firmware 1.2.2
-  device under back-to-back load; against the hosted module and a physical
-  device `./dev test it` paces requests (150 ms) and retries a failed test
-  (3 attempts); a local module and the CI job run unpaced, one attempt.
+  device under back-to-back load. Firmware 1.3.x needs no pace: as the
+  SDK's dev at v2.0.0, `./dev test it` runs unpaced (`EHEM_TEST_PACE_MS`
+  sets a pause) and gives a failing test up to 3 attempts
+  (`EHEM_TEST_REPEAT`); `--playground` and the CI job run one attempt, so
+  a flake shows.
 
 ## 5. Implementations
 
@@ -373,9 +412,10 @@ drafts):
   CMake package and `ehem_version()` all say `2.0.0` - so only the release
   label tells them apart): `HEM_TOOL_SDK_VERSION 2.0.0` (what
   `find_package(... EXACT)`, the submodule's `PROJECT_VERSION` and the
-  `sdk:` line of `--version` must equal) and `HEM_TOOL_SDK_TAG 2.0.0-rc1`
+  `sdk:` line of `--version` must equal) and `HEM_TOOL_SDK_TAG 2.0.0`
   (the submodule's tag `v<label>`, the downloaded package
-  `encedo-hem-<label>-<os>-x86_64`). The configure fails when the label is
+  `encedo-hem-<label>-<os>-x86_64`; the SDK's final release since
+  2026-12-13, `2.0.0-rc1` before). The configure fails when the label is
   neither the version nor the version plus `-rcN`, or when the submodule's
   commit does not carry the tag `v<label>`. Two modes (REQ-PKG-001):
   - `HEM_TOOL_SDK_MODE=submodule` (default): `c/sdk` is the SDK at the
@@ -399,7 +439,8 @@ drafts):
   changed exit code or removed flag a major (REQ-PKG-003); moving to a new
   SDK major is a major too.
 - **Tests and gates** (§4; REQ-PKG-002/004): `c/tests/unit` - 45 CTest
-  entries on 2026-12-05: 38 test programs (298 cmocka cases), the
+  entries (2026-12-05 and 2026-12-13): 38 test programs (298 cmocka
+  cases on 2026-12-05), the
   forced-mismatch CLI run `tool_startup_cli` and six gates
   (`ascii_strings`, `tests_backend_free`, `public_api_only`,
   `conformance_sync`, `arg_exit`, `ci_workflow`); green with gcc, clang,
@@ -409,9 +450,19 @@ drafts):
   classic and factory wipe), `c/tests/physical` (1: cert-install),
   the `disruptive` label (empty in 2.0.0; no directory), the in-process
   live harness `c/tests/support/hem_live.h`. `c/dev`: `build`,
-  `test unit|it|disposable|physical|all`, `ci`, `tool`,
-  `playground up|down|status`, `clean`; `--virtual` targets the hosted
-  module, `--playground` a local one (`c/README.md`).
+  `test unit|it|disposable|physical|all`, `ci`, `tool`, `target`,
+  `forget`, `playground up|down|status`, `clean`, `help`; `--virtual`
+  targets the hosted module, `--playground` a local one (`c/README.md`,
+  `./dev help`). **2.0 (2026-12-13):** dev finds the repository from its
+  own path and reads the credentials file `hem.env` (git-ignored, at the
+  repository root) only when the command's main variable is unset
+  (`EHEM_TEST_URL` for the tests, `EHEM_URL` for `tool`); a variable the
+  environment sets always wins. With no `EHEM_TEST_URL` the live tests
+  ask on the terminal whether to use `EHEM_URL` (and `EHEM_PASSPHRASE`),
+  keep the answer for the terminal session, and stop before the build on
+  a no or without a terminal; `--use-ehem-url` is the non-interactive
+  yes. `./dev target` shows the device and where each value came from;
+  `playground up` clones hem-playground from GitHub at the pin.
 - **CI** (`.github/workflows/c-ci.yml`): Linux gcc/clang/wolfSSL in submodule
   mode and one package-mode leg against the pinned SDK release; Windows
   MSYS2 UCRT64 submodule and package mode — the latter proves on every push
@@ -421,7 +472,8 @@ drafts):
   workflow_call` only, contents read, no concurrency of its own: the
   caller's group governs it), two policy legs, a fresh hem-playground
   module per leg (45 min limit; a local replay of both legs took about
-  3.5 min each, 2026-12-05). C CI calls it on a dispatch only; the
+  3.5 min each, 2026-12-05, and about 3.2 min each at hem-playground
+  `c740331`, 2026-12-13). C CI calls it on a dispatch only; the
   concurrency group is per event, so a push never cancels a dispatched
   live run. The offline check `ci_workflow` reads all three workflow
   files.
@@ -441,7 +493,7 @@ drafts):
   nothing; the workflow reads contents, only the publishing job writes.
   Runners `ubuntu-22.04` (the SDK package's glibc floor) and
   `windows-latest`.
-  **Release rules for 2.0** (§1 decisions 9 and 15; REQ-PKG-003 rev 5,
+  **Release rules for 2.0** (§1 decisions 9 and 15; REQ-PKG-003 rev 6,
   draft): an rc is tagged after the `live` job is green on the commit
   (a C CI dispatch), is published only after `live` passed again on the
   tag, and is proven on the virtual HEM; the final needs the SDK's final
@@ -457,16 +509,16 @@ README.md  LICENSE  ARCHITECTURE.md  REQUIREMENTS-MANAGEMENT.md  KNOWN-ISSUES.md
 requirements/        REQ-TOOL-*.md (the CLI), REQ-PKG-*.md (per implementation), TRACE.md (generated)
 conformance/         qr-payload.json, exit-codes.json, byte-values.json, hpke-envelope.json,
                      cipher-envelope.json, README.md
-workplan/            TEMPLATE.md, todo/ doing/ done/ (T2-proposal/: the T2 plan awaiting approval)
+workplan/            TEMPLATE.md, todo/ doing/ done/ (T2-proposal/: the T2 plan; its decomposition awaits approval)
 scripts/             trace_gen.py + trace_cfg.py (the TRACE generator)
 .github/workflows/   c-ci.yml, c-release.yml, c-live.yml (the live job both call)
 c/                   the C implementation (a self-contained CMake project)
   CMakeLists.txt  cmake/sdk-version.cmake  dev  README.md  docs/RELEASING.md
-  sdk/               submodule → encedo-hem-c-api @ the pinned tag (v2.0.0-rc1)
+  sdk/               submodule → encedo-hem-c-api @ the pinned tag (v2.0.0)
   src/               the commands (hem-tool-core) + main.c; src/vendor/qrcodegen/
   tests/             unit/ integration/ disposable/ physical/ support/ (disruptive: none in 2.0.0)
   scripts/release/   fetch-sdk.sh, package.sh, release-notes.sh
-  build*/            build trees; build-playground/ = ./dev playground's module files (git-ignored)
+  build*/            build trees; build-playground/ = ./dev playground's clone + module files (git-ignored)
 ```
 
 ## 7. Milestones
@@ -518,7 +570,9 @@ c/                   the C implementation (a self-contained CMake project)
   then `c-v2.0.0`** *(from the user decisions of 2026-12-05, §1 items
   9-15; the work was done ahead of the plan's approval and was committed
   on `development` with the user's grant, 2026-12-05; `c-v2.0.0-rc1` is
-  published)*.
+  published; the decisions answered and the impact analysis approved
+  2026-12-13; the SDK's final 2.0.0 pinned in the working tree the same
+  day, `c-v2.0.0-rc2` next)*.
   - **Goal:** every 1.x command working on firmware 1.3.x through SDK
     2.0, every SDK 2.0 binding the scope decision names reachable from the
     CLI, the secret-bearing flags gone, and an rc proven on the virtual HEM
@@ -530,12 +584,16 @@ c/                   the C implementation (a self-contained CMake project)
     reply shapes; `random` keyless; ECDSA re-encoded to DER; the restart
     wait that accepts a lower uptime (the virtual HEM has no down gap); the
     disk-format wait after an init; `status` moved into `hem-tool-core`.
+    Moved to the SDK's final `v2.0.0` on 2026-12-13 (label `2.0.0`,
+    hem-playground `c740331` in `c-live.yml`): the SDK changed nothing
+    under `src/` since rc1, `include/` only a comment in `system.h`.
   - **B. The common rules** - exit 15 / 16 and a device 400 kept at 1
     (REQ-TOOL-031/032/037); options a command does not take refused (039);
     `BYTES` values (040, `conformance/byte-values.json`); secret outputs
     (038); one sign-in or push per command (033); the top page folded by
-    family within 45 lines, an "exit codes:" section per page, the
-    conformance gate checking both against `exit-codes.json`.
+    family (within 45 lines until the user dropped the cap, 2026-12-13),
+    an "exit codes:" section per page, the conformance gate checking both
+    against `exit-codes.json`.
   - **C. The 2.0 features of the existing commands** - keys (`list
     --pubkey`, the protected classifier by type / descr, the `gen` modes
     and SHA1, `update` per field), `sign` (ML-DSA, deterministic, DER /
@@ -565,6 +623,18 @@ c/                   the C implementation (a self-contained CMake project)
     `c-release.yml` on `c-v*` tags, whose release job needs it;
     `ci_workflow` checks all three files (REQ-PKG-005 rev 4, REQ-PKG-003
     rev 5).
+  - **G. The round of 2026-12-13** (the user's answers and requests,
+    section 1 decisions 16-20) - the top page without a cap, every line
+    within 80 columns, one row per common exit code (REQ-TOOL-019 rev 6, 020
+    rev 7-8, 028 rev 10); an empty passphrase sent (REQ-TOOL-067 rev 2); a
+    URL without `https://` / `http://` refused with the commands that take
+    `http://` (REQ-TOOL-068, new); `c/dev` reworked - no path outside the
+    repository, `hem.env` at the root loaded the SDK's way, the question
+    before the live tests use `EHEM_URL`, `--use-ehem-url`, `target`,
+    `forget`, a wider help listing every variable, the playground cloned at
+    the pin (REQ-PKG-004 rev 4); the SDK's final 2.0.0 and hem-playground
+    `c740331` pinned (REQ-PKG-001 rev 3, REQ-PKG-003 rev 6, REQ-PKG-005
+    rev 5).
   - *Evidence so far (2026-12-05):* unit 45/45 with
     gcc, clang, wolfSSL and ASan+UBSan; the `live` job replayed step by
     step on the dev host, both legs integration 10/10 + disposable 4/4
@@ -582,38 +652,52 @@ c/                   the C implementation (a self-contained CMake project)
     against a fresh local playground (STEP-T2-130). Not yet: the reusable
     `c-live.yml` shape on GitHub (rc1 ran the earlier in-file job),
     Windows executed against a device, a physical device.
-  - *Specification:* REQ-TOOL-031 ... 067 and REQ-PKG-005 are new, in
-    `requirements/` at status `draft`; the revisions of the approved
-    REQ-TOOL-003 ... 012, 014 ... 016, 018 ... 023, 027, 028 and REQ-PKG-001
-    / 003 / 004 are drafted in
-    `workplan/T2-proposal/revised/`, outside `requirements/`. Next: the
-    §6.2 impact analysis for those revisions and the user's approval of it,
-    then the revised files (reset to `draft`) and their approval, the new
-    REQs' approval, and TRACE.
-  - *Defaults Claude chose, awaiting the user's confirmation:* `sign`
-    keeps DER for ECDSA and adds `--p1363`; the 45-line help cap kept by
-    folding families; `wrap` / `unwrap` under `cipher`; secret outputs
-    refuse an existing path; `BYTES` prefixes mandatory; base64 the default
-    output encoding; key and crypto commands refuse `http://`; the
-    passphrase asked up front (after the local checks) except by
-    `cert-install`, which asks only when an install is needed;
+  - *Evidence 2026-12-13 (the working tree on the final SDK pin,
+    uncommitted):* unit 45/45 with gcc, clang, wolfSSL and ASan+UBSan;
+    package mode against the published SDK 2.0.0 package (`fetch-sdk.sh`
+    checksum OK; `package.sh` with `RELEASE_TAG=c-v2.0.0-rc2`: glibc
+    only, no wolfSSL, `--version` `hem-tool 2.0.0` / `sdk: encedo-hem
+    2.0.0`, the closed-port and `OPENSSL_CONF` controls); the `live` job
+    replayed with the new `./dev` on hem-playground `c740331` (cloned from
+    GitHub), both policy legs integration 10/10 and disposable 4/4, one
+    attempt per test, no skip; by hand on that module: a scheme-less URL
+    refused with exit 2 and nothing sent, an empty prompt answer sent and
+    refused by the device (exit 1).
+  - *Specification:* REQ-TOOL-031 ... 067 and REQ-PKG-005 are new (and
+    REQ-TOOL-068 since 2026-12-13), in `requirements/` at status `draft`.
+    The user approved the section 6.2 impact analysis on 2026-12-13; the
+    revisions of the approved REQ-TOOL-003 ... 012, 014 ... 016, 018 ...
+    023, 027, 028 and REQ-PKG-001 / 003 / 004 replaced their files at
+    `draft`, and `scripts/trace_cfg.py` marks their C cells
+    needs-reverify; section 8 of the analysis (approved the same day) put
+    REQ-TOOL-024 / 025 at `draft` for the dropped 45-line cap wording.
+    Next: the user's approval of the 65 drafts.
+  - *Defaults Claude chose, confirmed by the user on 2026-12-13
+    (DECISIONS-TO-CONFIRM.md; "Rest is accepted.") except the help cap
+    (dropped, section 1 decision 16) and the empty passphrase (sent,
+    decision 17):* `sign` keeps DER for ECDSA and adds `--p1363`; the
+    45-line help cap kept by folding families (dropped); `wrap` / `unwrap`
+    under `cipher`; secret outputs refuse an existing path; `BYTES` prefixes
+    mandatory; base64 the default output encoding; key and crypto commands
+    refuse `http://`; the passphrase asked up front (after the local checks)
+    except by `cert-install`, which asks only when an install is needed;
     `defrag start` confirmed in two tiers (`y`, or the typed hostname when
     records would be lost); `defrag check` exit 3 on invalid or broken
-    records; `hpke open` exit 3 when it does not open; `status` exit 0
-    on a reported fault; `--policy` names as the device's (`none` the
-    default); `init-device` naming `tls-recover` as its next step;
-    `logs key` with a host challenge only; `otp derive` as an OTP command
-    (no general `keys derive`), TOTP on the device clock, `otp verify`
-    window 1; `attest token` drawing a nonce when none is given; one HKDF
-    output per `ecdh` run; no `mac gen --out`; config, the status health
-    lines and the envelope formats as additions to the scope; the disk0
-    fallback for a card of unknown size or under 2 GiB - hem-tool's 4 GiB,
-    where the Manager's form sends 1 GiB (§1 item 14).
+    records; `hpke open` exit 3 when it does not open; `status` exit 0 on a
+    reported fault; `--policy` names as the device's (`none` the default);
+    `init-device` naming `tls-recover` as its next step; `logs key` with a
+    host challenge only; `otp derive` as an OTP command (no general `keys
+    derive`), TOTP on the device clock, `otp verify` window 1; `attest
+    token` drawing a nonce when none is given; one HKDF output per `ecdh`
+    run; no `mac gen --out`; config, the status health lines and the
+    envelope formats as additions to the scope; the disk0 fallback for a
+    card of unknown size or under 2 GiB - hem-tool's 4 GiB, where the
+    Manager's form sends 1 GiB (§1 item 14).
   - *Out of scope:* other implementations; BACKLOG items 6-8 and 12; the
     passphrase session of item 9; `fw-upgrade`, `diag/*`, `storage
     unlock|lock`, `shutdown`; a 1.x maintenance branch; a Windows live leg;
     a simulator for the phone (`ext pair` / `--mobile` stay attended).
-  - **Gate (proposed):**
+  - **Gate** (part of the impact analysis the user approved 2026-12-13):
     - **rc** (`c-v2.0.0-rc1`, may be proven on the virtual HEM only): the
       user's push of `development` green on every unit and package leg
       with `live` skipped; a dispatched `live` run green on both legs; the
@@ -630,9 +714,10 @@ c/                   the C implementation (a self-contained CMake project)
       the next rc. (rc1 ran before that: C CI's `live` job beside the
       release run.)
     - **final** (`c-v2.0.0`): the SDK's final `v2.0.0` published and
-      pinned (label without `-rc`), the suite and a dispatched `live` run
-      green on it, and - since the pin move changes the shipped binary - a
-      `c-v2.0.0-rcN` built on that pin and smoke-tested as above
+      pinned (label without `-rc`; done in the working tree 2026-12-13),
+      the suite and a dispatched `live` run green on it, and - since the
+      pin move changes the shipped binary - a `c-v2.0.0-rcN` built on that
+      pin (`c-v2.0.0-rc2`) and smoke-tested as above
       (decision (1) does not require it; DECISIONS-TO-CONFIRM item 53,
       confirmed 2026-12-05); the final tag's own release run publishes
       only after its `live` legs passed; an attended run on a physical
@@ -682,10 +767,14 @@ c/                   the C implementation (a self-contained CMake project)
    suite under every backend and the `live` job before any tag; the rc guard
    in `package.sh` stops a final `c-v2.0.0` on an rc SDK; a changed exit
    code or output found then is a REQ revision, not a silent fix.
+   *Retired 2026-12-13: the SDK's v2.0.0 changed nothing under `src/`
+   since rc1 (`include/`: one comment in `system.h`); hem-tool's unit
+   suite on every backend and the replayed `live` legs are green on it.*
 7. **Physical devices differ from the virtual HEM.** 2.0 is verified on
    hem-playground only. The SDK lists what is known to differ - its
-   KNOWN-ISSUES "2.0.0-rc: verified on the virtual HEM only" and
-   docs/FW-1.3.1-DIFFERENCES.md (physical column pending): a few refusals
+   KNOWN-ISSUES "2.0.0: the attended paths were not run on a physical
+   1.3.x device" (as of v2.0.0) and docs/FW-1.3.1-DIFFERENCES.md (its
+   physical column filled at the SDK's STEP-M14-310): a few refusals
    answer with other HTTP codes on hardware (e.g. an HMAC verify in mode 0
    on an asymmetric key, an HPKE seal to a key that is no KEM, a login to a
    wiped device whose clock is not set), so hem-tool's exit code there
@@ -704,9 +793,12 @@ c/                   the C implementation (a self-contained CMake project)
    `./dev` refuses `disposable` and `-d` with `--virtual`; one suite at a
    time; the CI job never touches it (its own module per leg).
 9. **hem-playground pin drift.** `c-live.yml` pins hem-playground at the
-   commit the SDK's live job pins (f475f49, 2026-11-26); `./dev playground`
-   reads that pin and refuses a checkout at another commit (unless
-   `HEM_PLAYGROUND_ANY_COMMIT=1`). When the SDK moves its pin, the
-   simulator's behaviour may change under the SDK and not under hem-tool,
-   or the reverse. Mitigation: move both pins together, in the same step
-   as an SDK pin bump, and run the `live` job on it.
+   commit the SDK's live job pins (`c740331` since 2026-12-13, with the
+   SDK's v2.0.0; `f475f49` with v2.0.0-rc1); `./dev playground up` clones
+   hem-playground at that pin (a `HEM_PLAYGROUND_SRC` checkout at another
+   commit is refused unless `HEM_PLAYGROUND_ANY_COMMIT=1`). When the SDK
+   moves its pin, the simulator's behaviour may change under the SDK and
+   not under hem-tool, or the reverse. Mitigation: move both pins
+   together, in the same step as an SDK pin bump, read the playground's
+   diff, and run the `live` job on it (done 2026-12-13: f475f49 ..
+   c740331 touched no simulator code; both legs green locally).

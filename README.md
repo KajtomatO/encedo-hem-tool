@@ -9,12 +9,13 @@ wipe, and pairing of the Encedo Auth phone app. One specification
 ([requirements/](requirements/), [ARCHITECTURE.md](ARCHITECTURE.md) §3),
 implemented per language SDK.
 
-> **Status: hem-tool 2.0.0-rc1 in preparation (2026-12-05)** - the C
+> **Status: hem-tool 2.0.0 in preparation (2026-12-13)** - the C
 > implementation on SDK [encedo-hem-c-api](https://github.com/KajtomatO/encedo-hem-c-api)
-> **2.0.0-rc1**, for devices on **firmware 1.3.x**, with the device's 2.0
-> features and new commands (milestone T2, awaiting approval; verified on
-> the virtual HEM, not yet released). The final 2.0.0 follows the SDK's
-> final 2.0.0 and an attended run on a physical firmware 1.3.x device.
+> **2.0.0**, for devices on **firmware 1.3.x**, with the device's 2.0
+> features and new commands (milestone T2; verified on the virtual HEM,
+> not yet released). `c-v2.0.0-rc1` (on the SDK's 2.0.0-rc1) is a
+> pre-release; `c-v2.0.0-rc2` on the SDK's final 2.0.0 is next. The final
+> 2.0.0 follows an attended run on a physical firmware 1.3.x device.
 >
 > **hem-tool 1.3.0 (2026-10-28) remains the release for devices on
 > firmware 1.2.2** - hem-tool 2.x refuses them (exit 15). Binaries: the
@@ -24,7 +25,7 @@ implemented per language SDK.
 | Implementation | Directory | SDK | Version | Device firmware | Platforms |
 |---|---|---|---|---|---|
 | C | [`c/`](c/) | [encedo-hem-c-api](https://github.com/KajtomatO/encedo-hem-c-api) 1.2.0 | **1.3.0** (`c-v1.3.0`, 2026-10-28) - released | 1.2.2 | Linux x86_64, Windows x86_64 |
-| C | [`c/`](c/) | encedo-hem-c-api 2.0.0-rc1 (pinned, `c/cmake/sdk-version.cmake`) | **2.0.0** - in preparation, not tagged | 1.3.x | Linux x86_64, Windows x86_64 |
+| C | [`c/`](c/) | encedo-hem-c-api 2.0.0 (pinned, `c/cmake/sdk-version.cmake`) | **2.0.0** - in preparation; `c-v2.0.0-rc1` pre-release | 1.3.x | Linux x86_64, Windows x86_64 |
 
 ## Download
 
@@ -75,7 +76,10 @@ hem-tool defrag check                               # what a storage reclaim wou
 hem-tool config                                     # the configuration and the device policy
 ```
 
-Connection comes from `--url`/`EHEM_URL` (default `https://my.ence.do`),
+Connection comes from `--url`/`EHEM_URL` (default `https://my.ence.do`;
+2.0: it must start with `https://` or `http://`; `http://` is for a
+device without its TLS certificate and the key and crypto commands refuse
+it - the error lists which commands take which),
 credentials from `EHEM_PASSPHRASE`, a hidden prompt on the terminal (2.0)
 or `--mobile` (a push to the paired phone; exit 13 = no answer, 14 =
 rejected). **Removed in 2.0.0:** `--passphrase` (use `EHEM_PASSPHRASE`,
@@ -103,7 +107,9 @@ hem-tool 2.0 is tested, like the SDK, on the **virtual HEM**
 `v1.3.1-sim`): `cd c && ./dev playground up` starts a local module the way
 CI does and `./dev test it --playground` / `./dev test disposable
 --playground` run the live suites against it; `./dev test it --virtual`
-runs the non-destructive suite on the hosted development module. In CI the
+runs the non-destructive suite on the hosted development module (device
+credentials: the environment, else a git-ignored `hem.env` at the
+repository root; `./dev help` lists the targets and every variable). In CI the
 `live` job (`c-live.yml`, run by C CI on a dispatch and by C release on
 `c-v*` tags, where the release waits for it) does the same on a fresh
 module per device policy. Certificate installation, the phone

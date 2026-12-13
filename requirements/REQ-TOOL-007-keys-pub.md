@@ -1,11 +1,11 @@
 ---
 id: REQ-TOOL-007
 title: hem-tool keys pub — print a key's public material and typed metadata
-status: approved
+status: draft
 priority: should
-revision: 2   # 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 1 = 
+revision: 3   # 2026-12-05 (second set of user decisions, (b)): the credential convention no longer names `--passphrase` (removed in hem-tool 2.0.0, REQ-TOOL-020 rev 6) - the passphrase comes from `EHEM_PASSPHRASE` or the hidden terminal prompt (REQ-TOOL-067), or `--mobile` replaces it (REQ-TOOL-018). Meaning change (a credential source removed) -> draft. Rev 2 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 1 = 
 source: user decision 2026-07-16 (M4 decomposition: add hem-tool sign and keys pub); ARCHITECTURE.md §8 (thin consumer, subcommands grow with milestones); HEM-SDK-5 (public-key read, living documentation); approved 2026-07-16; moved from encedo-hem-c-api (requirements/REQ-TOOL-007-keys-pub.md at v1.2.0) by user decision 2026-10-27
-depends_on: ["REQ-TOOL-001", "REQ-KEY-003", "REQ-KEY-006"]
+depends_on: ["REQ-TOOL-001", "REQ-KEY-003", "REQ-KEY-006", "REQ-TOOL-067"]
 supersedes: null
 superseded_by: null
 traces:
@@ -25,8 +25,7 @@ material on the wire) prints its metadata with an explicit "no public
 material" note and still exits 0 — the get succeeded.
 
 The subcommand is strictly read-only. Connection and credentials follow
-the existing tool conventions (`EHEM_URL`/`--url`,
-`EHEM_PASSPHRASE`/`--passphrase`); exit 0 on success, 2 on
+the existing tool conventions (`EHEM_URL`/`--url`; the passphrase from `EHEM_PASSPHRASE` or the hidden prompt of REQ-TOOL-067, or `--mobile`); exit 0 on success, 2 on
 usage/environment errors (missing/malformed kid, missing URL or
 passphrase, conflicting format flags), 1 on runtime failure (auth, scope,
 key not found, device/network) with an actionable message. The formatting

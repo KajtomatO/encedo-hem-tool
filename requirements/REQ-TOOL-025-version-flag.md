@@ -1,9 +1,9 @@
 ---
 id: REQ-TOOL-025
 title: hem-tool --version — SDK version, crypto backend compiled-against and loaded versions, libcurl version
-status: approved
+status: draft
 priority: should
-revision: 6   # 2026-10-27 (STEP-T1-030): MEANING CHANGE, approved with the split plan 2026-10-27 — the first line is the implementation's own version (C: project(VERSION) of c/CMakeLists.txt, 1.3.0 first), and a second line `sdk:       encedo-hem <version>` names the SDK it embeds; "the tool and the SDK share the project version" is gone. The C cell is needs-reverify until test_tool_startup / tool_startup_cli are green again. Rev 5 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 4 = 2026-10-16 (STEP-M12-120 done): the both-backends criterion checked — the OpenSSL release jobs print the line (run 38894733780). No meaning change. Rev 3 = 2026-10-14 (STEP-M12-090 done): the both-backends criterion's evidence re-pointed — the OpenSSL CI legs cannot show the --version line; STEP-M12-120's OpenSSL release jobs print it. No meaning change. Rev 2 = 2026-10-13 (STEP-M12-020): output text settled (= the proposal); unit criteria recorded
+revision: 7   # 2026-12-13 (workplan/T2-proposal/IMPACT-ANALYSIS.md section 8, approved by the user 2026-12-13: "Approve"): the 45-line cap of the top-level help is gone (DECISIONS-TO-CONFIRM item 1: "it can be bigger"; REQ-TOOL-020) - the statement no longer names it, and the help criterion checks only the usage line; `--version` stays folded into the usage lines; no behaviour change. Wording change of an approved REQ -> draft until the user re-approves. Rev 6 = 2026-10-27 (STEP-T1-030): MEANING CHANGE, approved with the split plan 2026-10-27 — the first line is the implementation's own version (C: project(VERSION) of c/CMakeLists.txt, 1.3.0 first), and a second line `sdk:       encedo-hem <version>` names the SDK it embeds; "the tool and the SDK share the project version" is gone. The C cell is needs-reverify until test_tool_startup / tool_startup_cli are green again. Rev 5 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 4 = 2026-10-16 (STEP-M12-120 done): the both-backends criterion checked — the OpenSSL release jobs print the line (run 38894733780). No meaning change. Rev 3 = 2026-10-14 (STEP-M12-090 done): the both-backends criterion's evidence re-pointed — the OpenSSL CI legs cannot show the --version line; STEP-M12-120's OpenSSL release jobs print it. No meaning change. Rev 2 = 2026-10-13 (STEP-M12-020): output text settled (= the proposal); unit criteria recorded
 source: user decision 2026-10-12 (M12 planning: "`hem-tool --version` — the SDK version, the wolfSSL version compiled against and the one loaded, and the libcurl version (today `--version` is an unknown option)"); ARCHITECTURE.md §11 M12 part A; REQ-API-011 (the facts); approved 2026-10-12 (M12 decomposition, user: "approve"); moved from encedo-hem-c-api (requirements/REQ-TOOL-025-version-flag.md at v1.2.0) by user decision 2026-10-27
 depends_on: ["REQ-API-011", "REQ-TOOL-020"]
 supersedes: null
@@ -38,8 +38,9 @@ transport: libcurl 8.10.1 (compiled) / 8.10.1 (loaded), static
 - When the loaded version differs from the compiled one the two values
   make it visible at a glance (the REQ-TOOL-024 refusal happens on the
   next real command, not here).
-- The top-level help stays within its 45-line cap: `--version` is folded
-  into the existing usage lines, not a new option line.
+- `--version` is folded into the existing usage lines of the top-level
+  help, not a new option line (rev 7: the 45-line cap is gone,
+  REQ-TOOL-020).
 
 **Rationale:** 1.1.0 users could not tell which wolfSSL their binary was
 built against or picked up — the first question in every foreign-library
@@ -88,10 +89,12 @@ are handled before the REQ-TOOL-024 init, so they run on any library.
       `package-static.sh` fails unless the static OpenSSL hem-tool prints
       exactly `crypto:    OpenSSL 3.5.9 (compiled) / 3.5.9 (loaded),
       static` (and the matching libcurl line), on Linux and Windows.)*
-- [x] Top-level help ≤ 45 lines with the usage line amended
-      (test_registry test_top_page_shape stays green).
-      *(Usage line 3 now ends `|   hem-tool --version`; the page stays 43
-      lines; test_top_page_shape asserts `hem-tool --version`.)*
+- [x] The top-level help's usage line names `hem-tool --version`
+      (test_registry test_top_page_shape).
+      *(Usage line 3 now ends `|   hem-tool --version`; test_top_page_shape
+      asserts `hem-tool --version`. History: until rev 7 this criterion
+      also capped the page at 45 lines - it was 43 then; 57 lines at
+      2.0.0, the cap dropped 2026-12-13.)*
 - [x] Rev 6 (STEP-T1-030, 2026-10-27 — test_version_report, tool_startup_cli green on gcc/clang, OpenSSL/wolfSSL): four lines — `hem-tool <tool version>` first,
       `sdk:       encedo-hem <SDK version>` second, the two versions
       different values; the help header shows the tool version — unit

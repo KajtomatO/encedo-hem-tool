@@ -1,10 +1,13 @@
 # T2 (hem-tool 2.0.0) - defaults Claude took, for the user to confirm
 
-Status: PROPOSAL, 2026-12-05. Nothing here is approved. Every item is a
-default Claude took where a design question was open (the drafts' notes,
-the critique, the implementation's deviations). The working tree
-implements every default as written here. Confirming an item = the
-default stays. Choosing the alternative = rework in the step named.
+Status: ANSWERED 2026-12-13. The user accepted every default except
+items 1 and 16, which they changed (their answers are recorded under each
+item and applied in the working tree the same day, uncommitted); the REQ
+texts that follow from them are drafts until the user approves them.
+Written 2026-12-05 as a proposal: every item is a default Claude took
+where a design question was open (the drafts' notes, the critique, the
+implementation's deviations). Confirming an item = the default stays.
+Choosing the alternative = rework in the step named.
 
 Sources: design notes (notes-core, notes-crypto, notes-otpsys,
 notes-revisions, notes-round3), critique.md section 10, impl-notes.md
@@ -72,6 +75,17 @@ repository. The "where" column names repository files.
 Each item gives the question, the default taken, the alternative, and
 where it lives.
 
+**Answered 2026-12-13.** The user, on this file: "'Top help: 45-line
+cap' : I do not see a need  to reducue it so, it can be bigger." (item
+1), "'hem_tool_login refuses "" instead of sending it' : allow """ (item
+16), and "Rest is accepted." Every default of items 2-15 and 17-47 is
+therefore confirmed as written, including the two that REQ texts carried
+as OPEN criteria - item 6 (`sign`: DER by default, `--p1363` for raw;
+REQ-TOOL-008 rev 4) and item 33 (the init next step names `tls-recover`;
+REQ-TOOL-021 rev 8). Items 48-56 were resolved or answered on
+2026-12-05. Item 47 was overtaken the same day by the user's rule for
+`dev` (see the item).
+
 ### A. Help and command shape
 
 1. **Top help: 45-line cap.**
@@ -84,6 +98,22 @@ where it lives.
    - Where: c/src/registry.c (FAMILIES, TOP_OPTIONS, SHARED_LINES, the
      top-page renderer); test_registry.c `test_top_page_shape`,
      `test_top_page_lists_everything`. REQ-TOOL-020 rev 6.
+   - **Answered 2026-12-13:** "I do not see a need  to reducue it so, it
+     can be bigger." **Applied (uncommitted):** the cap and its four
+     compactions are gone. The top page (57 lines on 2026-12-13) keeps one
+     line per family per auth group and the auth-group headers; `sign`
+     and `verify`, `--cacert FILE` and `--insecure`, `--mobile` and
+     `--timeout SEC` each have a line of their own; the passphrase sources
+     are a line under the options; the closing line became an 8-row block
+     of the common exit codes (0, 1, 2, 12-16), which `conformance_sync`
+     compares with exit-codes.json `common`. Every line fits 80 columns
+     (a few family summaries were shortened for it). test_registry.c
+     `test_top_page_shape` checks the width, ASCII, every command and
+     family listed and the old folds absent. REQ-TOOL-020 rev 7 (rev 8:
+     the family summaries, after review), REQ-TOOL-019 rev 6, REQ-TOOL-028
+     rev 10. Not changed: the approved REQ-TOOL-024 and REQ-TOOL-025 still
+     say the top page stays within 45 lines - a section 6.1 change for the
+     user to start.
 2. **Exit codes on the per-command pages.**
    - Default: each page lists its own exit codes, then a two-line common
      block (0/1/2/12/13-14/15/16).
@@ -210,6 +240,18 @@ where it lives.
       - the four error texts ("no terminal to ask on" and the rest) are
         Claude's wording.
     - Where: tool_auth.c.
+    - **Answered 2026-12-13** (on the second bullet): "allow """.
+      **Applied (uncommitted):** `hem_tool_login` sends an empty
+      passphrase like any other and refuses only none at all (NULL); an
+      empty answer at the prompt is kept for the run and sent, and the
+      device decides (its 401 is the usual login failure, exit 1 - seen on
+      the local playground 2026-12-13). `init-device`, which asks twice
+      because the answer becomes the device's new passphrase, still
+      refuses an empty answer with exit 2. An empty EHEM_PASSPHRASE still
+      counts as unset (the prompt asks); the other bullets stay. The SDK
+      itself refuses only NULL. Where: tool_auth.c / tool_auth.h;
+      conformance/exit-codes.json common `2`; test_passphrase_prompt.c,
+      test_wipe.c. REQ-TOOL-067 rev 2.
 17. **init-device: when it asks.**
     - Default: after the `--master-file` / environment parse. For
       `--master-generate` it asks before the mnemonic is generated.
@@ -453,6 +495,13 @@ where it lives.
       (`HEM_PLAYGROUND_ANY_COMMIT=1` overrides the pin check).
       `./dev test disposable` is refused without `--playground`.
     - Where: c/dev.
+    - **Overtaken 2026-12-13** by the user's rule "dev or any onther code
+      sghould not reference outside of this repo": `./dev playground up`
+      clones github.com/encedo/hem-playground at the pin of c-live.yml
+      into `c/build-playground/hem-playground.clone` (reused while it is
+      clean and at the pin); `HEM_PLAYGROUND_SRC` is an opt-in override
+      with no default. dev reads hem.env only from the repository root
+      (`HEM_DEV_ENV_FILE` overrides). REQ-PKG-004 rev 4.
 
 ### G. Findings that need a decision (not defaults; reported, not fixed)
 

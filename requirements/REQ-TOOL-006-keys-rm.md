@@ -1,11 +1,11 @@
 ---
 id: REQ-TOOL-006
 title: hem-tool keys rm — removal with protected-key guard
-status: approved
+status: draft
 priority: must
-revision: 2   # 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 1 = 
+revision: 3   # 2026-12-05 (second set of user decisions, (b)): the credential convention no longer names `--passphrase` (removed in hem-tool 2.0.0, REQ-TOOL-020 rev 6) - the passphrase comes from `EHEM_PASSPHRASE` or the hidden terminal prompt (REQ-TOOL-067), or `--mobile` replaces it (REQ-TOOL-018). Meaning change (a credential source removed) -> draft. Rev 2 = 2026-10-27 (STEP-T1-010): moved from encedo-hem-c-api at 1.2.0 (user decision 2026-10-27: hem-tool is its own deliverable; this repository holds the shared specification) — text unchanged; `status` is now the specification lifecycle (approved), the C implementation's state is the TRACE matrix's. Rev 1 = 
 source: ARCHITECTURE.md §8, §11 (M3 gate: guard refuses bulk removal); requirements/start_point/goal.txt ("allow to remove keys … including 'protected' keys"); encedo-hem-python-api wipe_keys.py (reference semantics); approved 2026-07-16; moved from encedo-hem-c-api (requirements/REQ-TOOL-006-keys-rm.md at v1.2.0) by user decision 2026-10-27
-depends_on: ["REQ-TOOL-005", "REQ-TOOL-001", "REQ-KEY-001", "REQ-KEY-004"]
+depends_on: ["REQ-TOOL-005", "REQ-TOOL-001", "REQ-KEY-001", "REQ-KEY-004", "REQ-TOOL-067"]
 supersedes: null
 superseded_by: null
 traces:
@@ -37,7 +37,7 @@ reference `wipe_keys.py`:
    abort or at least one delete failed; 2 — usage/environment error.
 
 Connection and credentials follow the existing tool conventions
-(`EHEM_URL`/`--url`, `EHEM_PASSPHRASE`/`--passphrase`). The
+(`EHEM_URL`/`--url`; the passphrase from `EHEM_PASSPHRASE` or the hidden prompt of REQ-TOOL-067, or `--mobile`). The
 selection/partition/confirmation logic lives in `hem-tool-core` (shared
 with the unit tests, like cert-install).
 

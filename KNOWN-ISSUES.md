@@ -9,16 +9,17 @@ encedo-hem-c-api at 1.2.0 (2026-10-27).
 
 ## OPEN `[c]` — hem-tool 2.0.0-rc: verified on the virtual HEM only
 
-**Affected:** every `c-v2.0.0-rc<N>` (none tagged yet; the 2.0.0 working
-tree of 2026-12-05) used with a physical device on firmware 1.3.x.
-**What was verified.** hem-tool 2.0 on SDK 2.0.0-rc1 was tested on the
+**Affected:** every `c-v2.0.0-rc<N>` (`c-v2.0.0-rc1` published
+2026-12-05 on the SDK's 2.0.0-rc1; `c-v2.0.0-rc2`, on the SDK's final
+2.0.0, next) used with a physical device on firmware 1.3.x.
+**What was verified.** hem-tool 2.0 on SDK 2.0.0-rc1 (and, on 2026-12-13,
+on the SDK's final 2.0.0) was tested on the
 virtual HEM (hem-playground, firmware `v1.3.1-sim`): the unit suite, the
 live `integration` and `disposable` labels on fresh local modules under
 both device-policy legs, the integration label on the hosted development
 module, and hand runs of every new command with the results checked
 independently on the host. No physical firmware 1.3.x device has run it
-yet; that run is part of the final 2.0.0 gate (user decision 2026-12-05),
-together with the SDK's final 2.0.0.
+yet; that run is part of the final 2.0.0 gate (user decision 2026-12-05).
 **What the virtual HEM cannot show**, so the rc has it from unit tests
 only:
 
@@ -36,11 +37,13 @@ only:
   initialisation, so `init-device --reboot`'s reboot leg did not run live;
 - **`status` fault lines** (key storage, logger, file system) were never
   induced; `attest token`'s assurance was always "hard";
-- **Windows** - 2.0 has not run there yet (MinGW compile checks only; the
-  Windows CI legs run the unit suite once the tree is pushed; no live leg).
+- **Windows** - 2.0 has run there only in CI: the unit suite and, for
+  rc1, the release job's asserts on the packaged binary; never against a
+  device (no live leg).
 
-**Expect on hardware** what the SDK lists in its KNOWN-ISSUES ("2.0.0-rc:
-verified on the virtual HEM only") and docs/FW-1.3.1-DIFFERENCES.md: a few
+**Expect on hardware** what the SDK lists in its KNOWN-ISSUES (at v2.0.0:
+"2.0.0: the attended paths were not run on a physical 1.3.x device") and
+docs/FW-1.3.1-DIFFERENCES.md: a few
 refusals answer with other HTTP codes on a device than on the simulator,
 so hem-tool's exit code for them may differ (1, 3 or 16 - e.g. `mac
 verify` with a stored key of the wrong kind, `hpke seal` to a key that is
@@ -75,12 +78,16 @@ on the terminal, or `--mobile`; the master secret of `init-device` from
 where 1.x exited 1 for a device busy or in the wrong state; `random --kid`
 refused (the device's generator needs no key); an option a command does
 not take is exit 2; byte-string options need a `hex:` / `b64:` / `file:` /
-`text:` prefix.
+`text:` prefix; a device URL without `https://` or `http://` is exit 2
+with a message saying which is required (before: exit 1, "invalid URL or
+options"); an empty answer at the passphrase prompt is sent to the device
+(only `init-device` refuses it).
 
 ## NOTE `[c]` — The virtual HEM: simulator artefacts seen while testing 2.0
 
 Not hem-tool defects, recorded so a test result is not misread
-(hem-playground at the commit the CI pins, 2026-12-05):
+(hem-playground at the commit the CI pins, f475f49, 2026-12-05; the pin
+`c740331` of 2026-12-13 changed no simulator code):
 
 - A reboot, a wipe or `defrag start` answers again within about a second
   with no down gap; hem-tool's `--wait` accepts a lower uptime as the proof

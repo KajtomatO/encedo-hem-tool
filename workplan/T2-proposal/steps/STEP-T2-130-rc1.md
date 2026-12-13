@@ -21,6 +21,8 @@ cancelled: null
 decomposition is approved (REQUIREMENTS-MANAGEMENT.md section 5.3) and the
 REQs it implements are approved. Chore (implements: [] - the release candidate; it records REQ-PKG-003 evidence). Done 2026-12-05 except the REQ-PKG-003 record. Tag text: workplan/T2-proposal/TAG-c-v2.0.0-rc1.txt. Per decision (1) of 2026-12-05 an rc may be proven on the virtual HEM only. Tagging and pushing are the user's.
 
+
+**Next rc:** `c-v2.0.0-rc2`, the rc on the SDK's final v2.0.0 that the final tag needs (DECISIONS item 53), is part of STEP-T2-140; this step stays the record of rc1.
 **Definition of done**
 - [x] C CI green on development (6 legs) and the live job (dispatch) green - run ids: push 47525713889, dispatch 47525772087 (all 8 jobs, both live legs: integration 10/10, disposable 4/4)
 - [x] the user's annotated c-v2.0.0-rc1 -> pre-release with hem-tool-2.0.0-rc1-{linux,windows}-x86_64 + SHA256SUMS - C release 47526932611 (pre-release, SHA256SUMS verified on download)

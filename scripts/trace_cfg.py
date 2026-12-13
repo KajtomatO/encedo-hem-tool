@@ -2,18 +2,20 @@
 
 # Generation stamp: what happened since the last matrix.
 STAMP = (
-    "Generated: 2026-10-28 (hem-tool 1.3.0 RELEASED — the user's annotated c-v1.3.0 on 557f31e (development merged into main) ran c-release 40726685046 → release 426920956 with the two archives and SHA256SUMS; the published Linux asset smoke-tested on the dev host; REQ-PKG-003 rev 3, record only. Before: STEP-T1-070 DONE — the T1 gate passed: the user's annotated c-v1.3.0-rc1 (3c1976e) ran c-release 40549324183 → pre-release 425769575 (two archives + SHA256SUMS, re-verified in the publish job); C CI 6/6 on development (40549249453) and on the tag (40549324395); attended: the published Linux and Windows binaries run by the user (`--version`, `status` under system trust, `ext list`), the Linux archive repeated on the dev host — REQ-PKG-003 rev 2, its last two criteria ticked. The final c-v1.3.0 is the user's merge + tag. Before: STEP-T1-060 — docs and process complete (REQ-TOOL-016 rev 7 wording; risk 1 retired). Before: STEP-T1-050 — the workflows: C CI run 40529996276 6/6 legs (both SDK modes, both platforms — the Windows package leg links the SDK package with the runner's GCC), C release dry run 40530024709 on main (artifacts, publish skipped). Before: STEP-T1-040 — package mode: fetch-sdk.sh + package.sh, the one-file build against the published SDK 1.2.0 package proven locally on Linux with every release assert. Before: STEP-T1-030 — hem-tool 1.3.0: the tool's own version, `--version` with the `sdk:` line, the remedies without release assets (REQ-TOOL-025 rev 6, REQ-TOOL-024 rev 10 — meaning changes approved with the plan, re-verified in the same step). Before: STEP-T1-010/020 — the C "
-    "implementation moved from encedo-hem-c-api 1.2.0 with its 27 REQ-TOOL requirements (same ids, "
-    "`status: approved` = the specification; the C column is computed from the moved tags), the first "
-    "conformance vectors, the process documents. The new REQs of milestone T1 (REQ-TOOL-029/030, "
-    "REQ-PKG-001…004) were approved with the plan of 2026-10-27.)"
+    "Generated: 2026-12-13 (milestone T2, hem-tool 2.0.0 on SDK 2.0.0 for firmware 1.3.x: the user approved "
+    "the section 6.2 impact analysis of the T2 proposal (workplan/T2-proposal/IMPACT-ANALYSIS.md) and the "
+    "defaults of DECISIONS-TO-CONFIRM.md (items 1 and 16 changed by the user). The 24 revised REQ texts "
+    "replace their files at `status: draft` (re-approval is the user's); 39 new REQs (REQ-TOOL-031...068, "
+    "REQ-PKG-005) are drafts. c-v2.0.0-rc1 (021cd2a, SDK 2.0.0-rc1) is published as a pre-release, proven "
+    "on the virtual HEM; the working tree pins the SDK's final 2.0.0 (2026-12-13), c-v2.0.0-rc2 is next. "
+    "Before: milestone T1, hem-tool 1.3.0 released 2026-10-28.)"
 )
 
 # Appended to the Totals line.
 TOTALS_NOTE = (
-    "Milestone T1 (`c-v1.3.0`) is complete and released (2026-10-28): STEP-T1-010…070 done, the gate "
-    "passed 2026-10-27 on `c-v1.3.0-rc1`. No milestone is open; the next work is the SDK's M13 "
-    "(encedo-hem-c-api drops hem-tool) and, here, a pin bump to SDK 1.2.1 (the SDK's next version, user decision 2026-10-28) once it ships."
+    "Milestone T2 is open: the T2 steps (workplan/T2-proposal/STEPS.md) wait for the approval of the "
+    "decomposition; the REQs at `draft` wait for the user's approval. hem-tool 1.3.0 stays the release for "
+    "firmware 1.2.2."
 )
 
 # Appended to the "implemented without a tagged test" bullet.
@@ -26,11 +28,39 @@ UNVERIFIED_NOTE = (
 
 # Deliberately open acceptance criteria, with their reasons.
 OPEN_CRITERIA = (
-    "none — the attended criterion of REQ-PKG-003 was met on the published `c-v1.3.0-rc1` (2026-10-27)."
+    "the attended criteria wait for the run on a physical firmware 1.3.x device (STEP-T2-140). The two "
+    "OPEN user decisions of the proposal (REQ-TOOL-008 DER default, REQ-TOOL-021 next step naming "
+    "tls-recover) were settled 2026-12-13 (DECISIONS items 6 and 33 accepted)."
 )
 
 # Cells set to needs-reverify by §6.2: {"REQ-ID": {"impl": "why"}}; emptied when the rework lands.
-REVERIFY = {}
+REVERIFY = {
+    "REQ-PKG-001": {"c": "pin split into version + label (SDK 2.0.0-rc1, the final 2.0.0 since 2026-12-13) - STEP-T2-010"},
+    "REQ-PKG-003": {"c": "rc guard, label in README.txt, two-tier gate, release waits for live - STEP-T2-010/110, proven at STEP-T2-130/140"},
+    "REQ-PKG-004": {"c": "five labels, live labels only in the live job - STEP-T2-110"},
+    "REQ-TOOL-003": {"c": "prompt (lazy), stored-renewal path, physical label - STEP-T2-010/080"},
+    "REQ-TOOL-004": {"c": "credential wording (no --passphrase) - STEP-T2-030/080"},
+    "REQ-TOOL-005": {"c": "classification by type and descr - STEP-T2-030"},
+    "REQ-TOOL-006": {"c": "one acquisition, credential wording - STEP-T2-030/080"},
+    "REQ-TOOL-007": {"c": "credential wording, record notes - STEP-T2-030/080"},
+    "REQ-TOOL-008": {"c": "ML-DSA, --deterministic, --p1363, DER default (decided 2026-12-13) - STEP-T2-040"},
+    "REQ-TOOL-009": {"c": "six modes, SHA1, local limits, 400->1, 409->16 - STEP-T2-030"},
+    "REQ-TOOL-010": {"c": "keyless random, --kid removed, 1..8192 - STEP-T2-040"},
+    "REQ-TOOL-011": {"c": "per-field update, classifier, read-only -> 16 - STEP-T2-030"},
+    "REQ-TOOL-012": {"c": "logs key challenge + local verify, list paging, 16 - STEP-T2-040"},
+    "REQ-TOOL-014": {"c": "restart rule (lower uptime), any bearer, 16 - STEP-T2-050/110"},
+    "REQ-TOOL-015": {"c": "post-init format wait (16), prompt, firmware check - STEP-T2-010"},
+    "REQ-TOOL-016": {"c": "pair scope set, exit 4 on 409, classifier, --scope grammar - STEP-T2-040"},
+    "REQ-TOOL-018": {"c": "one push per command, prompt suppressed by --mobile - STEP-T2-080"},
+    "REQ-TOOL-019": {"c": "membership of the 2.0 commands - STEP-T2-020/090"},
+    "REQ-TOOL-020": {"c": "families, exit rows, no line cap (80 columns, 2026-12-13), --passphrase removed - STEP-T2-020/080/090"},
+    "REQ-TOOL-021": {"c": "1.3.x outcomes, --policy, sectors, Encedo Manager's disk0 default, PEM CSR, removed flags, prompt x2 - STEP-T2-050/080"},
+    "REQ-TOOL-022": {"c": "no devid, 1.3.x wipe text, restart rule, 16 - STEP-T2-050/110"},
+    "REQ-TOOL-023": {"c": "stored-renewal case 2, firmware check, 16, prompt - STEP-T2-010"},
+    "REQ-TOOL-027": {"c": "24 types, raw sizes, modes, 2.0 hints - STEP-T2-030"},
+    "REQ-TOOL-028": {"c": "firmware check first, status read, disk0 default, policy questions, removed flags - STEP-T2-050/080"},
+    "REQ-TOOL-030": {"c": "exit-codes.json changed (15/16, 2.0 commands), new vector files - STEP-T2-020"},
+}
 
 # REQs to detail in the console summary.
 SHOW = []

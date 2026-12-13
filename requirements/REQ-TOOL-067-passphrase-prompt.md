@@ -3,8 +3,8 @@ id: REQ-TOOL-067
 title: hem-tool asks for the passphrase on the terminal, hidden, when EHEM_PASSPHRASE is not set
 status: draft
 priority: must
-revision: 1   # 2026-12-05 (round-3 review: the cert-install exception of "Order" named): drafted for hem-tool 2.0.0 (second set of user decisions, (b): the prompt named as the replacement of the removed --passphrase)
-source: user decision 2026-12-05, second set (b) ("REMOVE --passphrase ... refused with exit 2 and a message naming the replacement (EHEM_PASSPHRASE or the prompt ...)"); hem-tool 2.0.0 c/src/prompt.h (the no-echo prompt helper of REQ-TOOL-028: termios ECHO / SetConsoleMode, restored on every path and on Ctrl-C); BACKLOG.md item 9 (the passphrase in the shell history; a safer source)
+revision: 2   # 2026-12-13 (user decision on DECISIONS-TO-CONFIRM item 16, "hem_tool_login refuses "" instead of sending it": "allow """): an empty answer at the prompt is an answer - a login sends it and the device decides (its refusal is the usual login failure); only init-device, whose answer becomes the device's new passphrase, still refuses an empty one (exit 2, nothing sent). An empty EHEM_PASSPHRASE still counts as unset (the item's accepted default). Meaning change, the status stays draft. Rev 1 = 2026-12-05 (round-3 review: the cert-install exception of "Order" named): drafted for hem-tool 2.0.0 (second set of user decisions, (b): the prompt named as the replacement of the removed --passphrase)
+source: rev 2 = user decision 2026-12-13 (workplan/T2-proposal/DECISIONS-TO-CONFIRM.md item 16, answered "allow """); user decision 2026-12-05, second set (b) ("REMOVE --passphrase ... refused with exit 2 and a message naming the replacement (EHEM_PASSPHRASE or the prompt ...)"); hem-tool 2.0.0 c/src/prompt.h (the no-echo prompt helper of REQ-TOOL-028: termios ECHO / SetConsoleMode, restored on every path and on Ctrl-C); BACKLOG.md item 9 (the passphrase in the shell history; a safer source)
 depends_on: ["REQ-TOOL-018", "REQ-TOOL-019", "REQ-TOOL-020", "REQ-TOOL-028", "REQ-TOOL-031"]
 supersedes: null
 superseded_by: null
@@ -31,11 +31,15 @@ command's local checks and before its first request.
   EHEM_PASSPHRASE (no terminal to ask on), or use --mobile`.
 - **Once per run:** the answer serves every login of the run (a
   re-acquisition after a device reboot included, REQ-TOOL-033); it is
-  wiped from memory when the run ends. An empty answer, or end of input,
-  is exit 2 with nothing sent.
+  wiped from memory when the run ends. End of input is exit 2 with
+  nothing sent. **An empty answer is an answer** (rev 2): the login sends
+  it like any other passphrase and the device decides - a device that
+  refuses it gives the usual login failure. (An `EHEM_PASSPHRASE` that is
+  set but empty counts as unset: the prompt asks.)
 - **`init-device`:** the passphrase becomes the device's user password, so
   it is asked twice and the two answers must match (a mismatch is exit 2,
-  nothing sent). `init-wizard` keeps its own dialogue (REQ-TOOL-028).
+  nothing sent); an empty answer is refused there (exit 2, nothing sent) -
+  a device never gets an empty passphrase. `init-wizard` keeps its own dialogue (REQ-TOOL-028).
 - **Never asked:** with `--mobile`, by the no-credential commands
   (`status`, `checkin`, `keys types`, `--help`, `--version`), or when
   `EHEM_PASSPHRASE` holds a value - which keeps every scripted use as it
@@ -68,13 +72,16 @@ sent"). A stored session (BACKLOG item 9) stays a later option.
       stream, nothing on stdout; stdin data given to `sign` reaches the
       sign request unchanged.
 - [ ] Unit: no terminal -> exit 2 with the message and zero transport
-      calls; an empty answer and end of input -> exit 2, zero calls; a
-      usage error (e.g. `sign` without KID) -> exit 2 with no question
-      asked.
+      calls; end of input -> exit 2, zero calls; a usage error (e.g.
+      `sign` without KID) -> exit 2 with no question asked.
+- [ ] Unit (rev 2): an empty answer is kept for the run and sent - the
+      login's token request equals the one of an empty passphrase given
+      directly and differs from another passphrase's; a core command given
+      an empty passphrase sends it (no usage exit).
 - [ ] Unit: `--mobile`, `status`, and `EHEM_PASSPHRASE=x` -> no question.
 - [ ] Unit: `init-device` asks twice; two different answers -> exit 2, zero
-      calls; equal answers -> the init body carries the user key of that
-      passphrase.
+      calls; an empty answer -> exit 2, nothing kept (rev 2); equal answers
+      -> the init body carries the user key of that passphrase.
 - [ ] Unit (pseudo-terminal, Linux): echo is off during the answer and
       restored after a normal and an early return (the REQ-TOOL-028
       helper's test, extended).
